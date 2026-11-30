@@ -165,12 +165,15 @@ export interface CellPlaces {
   scale: number
   /** y grows downwards (image rows): flipped so the layout matches the Spatial view */
   yDown: boolean
+  /** only these cells are drawn (one field of view, as the Spatial view shows it) */
+  only?: boolean
 }
 
 const placeCache = new WeakMap<Geometry, WeakMap<CellPlaces, TileShifts>>()
 
 /**
- * Cells laid out at their measured positions: each cell's centroid moved to its position (x-y; z centred), the
+ * Cells laid out at their measured positions: each cell's centroid moved to its position (x-y; z centred; the
+ * positions drawn closer together by one factor when the cells are small for their spacing, so they show), the
  * regions (fields of view) side by side on a square grid spaced by the largest region, so the 3-D view of all cells
  * shows each field as the Spatial view does.  Cells without a position go on a grid after the regions.
  */
@@ -221,6 +224,42 @@ export function placeShifts(root: Geometry, place: CellPlaces): TileShifts {
     g.xs.push(x)
     g.ys.push(y)
   })
+  // positions drawn closer together (one factor for all, so the layout keeps its shape) when the cells are far apart
+  // for their size: neighbours (median nearest-neighbour distance) about 1.3 typical cells apart, never further apart
+  // than measured
+  const sizes: number[] = []
+  lo.forEach((b) => { if (b[2] >= b[0]) sizes.push(Math.max(b[2] - b[0], b[3] - b[1])) })
+  sizes.sort((a, b) => a - b)
+  const typical = sizes.length ? sizes[Math.floor(sizes.length / 2)] : cellSize
+  const nn: number[] = []
+  regions.forEach((g) => {
+    const n = g.xs.length
+    const stepI = Math.max(1, Math.floor(n / 300))
+    for (let i = 0; i < n; i += stepI) {
+      let best = Infinity
+      for (let j = 0; j < n; j++) {
+        if (j === i) continue
+        const d = Math.hypot(g.xs[j] - g.xs[i], g.ys[j] - g.ys[i])
+        if (d > 0 && d < best) best = d
+      }
+      if (Number.isFinite(best)) nn.push(best)
+    }
+  })
+  nn.sort((a, b) => a - b)
+  const gap = nn.length ? nn[Math.floor(nn.length / 2)] : 0
+  const k = gap > 0 ? Math.min(1, (1.3 * typical) / gap) : 1
+  if (k < 1) {
+    regions.forEach((g) => {
+      for (let i = 0; i < g.xs.length; i++) {
+        g.xs[i] *= k
+        g.ys[i] *= k
+      }
+    })
+    where.forEach((w) => {
+      w[1] *= k
+      w[2] *= k
+    })
+  }
   const box = new Map<string, number[]>()
   let span = 0
   regions.forEach((g, r) => {

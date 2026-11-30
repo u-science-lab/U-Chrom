@@ -161,6 +161,8 @@ export interface AppState {
   datasets: DatasetSummary[]
   activeDatasetId: string | null
   layers: Layer[]
+  /** cells a 3-D view lays out at their positions (the Spatial view's field): drawn in full, fetched if sampled out */
+  placedCells: string[]
   selectedLayerId: string | null
   pick: PickInfo | null
   status: string | null
@@ -318,6 +320,7 @@ export const useStore = create<AppState>((set, get) => {
   datasets: [],
   activeDatasetId: null,
   layers: [],
+  placedCells: [],
   selectedLayerId: null,
   pick: null,
   status: null,

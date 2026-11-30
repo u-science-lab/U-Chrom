@@ -104,7 +104,9 @@ describe('cells at their measured positions', () => {
     // region box [1000, 2000]-[3000, 2000]: its top-left corner goes to (0, 0)
     expect(ca[0]).toBeCloseTo(0)
     expect(ca[1]).toBeCloseTo(0)
-    expect(out[4][0]).toBeCloseTo(2000)   // b is 2 µm to the right of a, as measured
+    // b is 2 µm to the right of a; far apart for cells 5 nm wide, so the positions are drawn closer together:
+    // nearest neighbours 1.3 typical cells (5) apart
+    expect(out[4][0]).toBeCloseTo(6.5)
     expect(out[4][1]).toBeCloseTo(0)
   })
   it('lays regions side by side, cells without a position after them', () => {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { TrackballControls } from 'three/examples/jsm/controls/TrackballControls.js'
 import { buildLayerObject, pointIndexOfHit, type BuiltLayer } from '../render/objects'
@@ -22,6 +22,7 @@ import { palette } from '../theme'
 import { effectiveStyle, layerShownIn } from '../workspace'
 import { useTheme } from '../useTheme'
 import { PickLabel } from './PickLabel'
+import { resolveSpatial } from './SpatialView'
 
 type Role = 'main' | 'context'
 
@@ -278,6 +279,23 @@ export function Viewport({ paneId = 'P1', resetKey = 0, scope: spec }: { paneId?
       .catch(() => {})
     return () => { live = false }
   }, [placeInfo])
+  // with a Spatial view open on the same position set, only its field of view, laid out as it shows it
+  const spatialPane = useStore((s) => s.workspace.panes.find((p) => p.type === 'spatial') ?? null)
+  const spatialList = useStore((s) => s.datasets.find((x) => x.id === s.activeDatasetId)?.spatial)
+  const regionPlace = useMemo<CellPlaces | null>(() => {
+    if (!place || !spatialPane || !spatialList || !placeInfo || !place.regions) return null
+    const { info, region } = resolveSpatial(spatialList, spatialPane)
+    if (!info || !region || info.key !== placeInfo.split('\u0000')[1]) return null
+    const keep = place.regions.map((r) => r === region.name)
+    const pick = <T,>(a: T[]) => a.filter((_, i) => keep[i])
+    return { ...place, cell_ids: pick(place.cell_ids), x: pick(place.x), y: pick(place.y), regions: pick(place.regions), only: true }
+  }, [place, spatialPane, spatialList, placeInfo])
+  useEffect(() => {
+    const cells = tile && regionPlace ? regionPlace.cell_ids : []
+    useStore.setState({ placedCells: cells })
+    return () => useStore.setState({ placedCells: [] })
+  }, [tile, regionPlace])
+  const layout = tile ? (regionPlace ?? place) : null
   const noCoords = useStore((s) => {
     const d = s.datasets.find((x) => x.id === s.activeDatasetId)
     return !!d && (d.has_coords === false || d.n_spots === 0)
@@ -522,7 +540,7 @@ export function Viewport({ paneId = 'P1', resetKey = 0, scope: spec }: { paneId?
         // separation directions come from the dataset's whole geometry (a subset moves with it)
         root: paneExplode > 0 ? rootGeometry(layers, l) : null,
         tile: tile ? rootGeometry(layers, l) : null,
-        place: tile ? place : null,
+        place: layout,
       }
       const prev = t.entries.get(l.id)
       if (
@@ -551,7 +569,9 @@ export function Viewport({ paneId = 'P1', resetKey = 0, scope: spec }: { paneId?
       // cut over-long bonds (unassigned spots, duplicate loci) before drawing
       const cut = splitForView(l.geometry!, view.maxBond).geometry
       const exploded = key.root ? explodeGeometry(cut, explodeOffsets(key.root), paneExplode) : cut
-      const placed = key.tile ? tileGeometry(exploded, tileShifts(key.tile, key.place)) : exploded
+      const tiled = key.tile ? tileGeometry(exploded, tileShifts(key.tile, key.place)) : exploded
+      const only = key.place?.only ? new Set(key.place.cell_ids) : null
+      const placed = only ? subsetGeometry(tiled, (s) => only.has(s.cell_id ?? s.trace_id)) : tiled
       const base = paneTrace ? subsetGeometry(placed, (s) => s.trace_id === paneTrace) : placed
       const { main, context } = displayParts(base, hidden, focus)
       // a subset layer (a region / traces) is a highlight: its own style everywhere, and no
@@ -632,7 +652,7 @@ export function Viewport({ paneId = 'P1', resetKey = 0, scope: spec }: { paneId?
     const pick = useStore.getState().pick
     if (pick && !isPointPick(pick) && !keep.has(pick.layerId)) setPick(null)
     t.dirty = true
-  }, [layers, activeDatasetId, view, cells, fieldColors, setPick, setStatus, focus, ctxOpacity, fixed, pal, paneStyles, paneTrace, paneHidden, paneExplode, tile, place])
+  }, [layers, activeDatasetId, view, cells, fieldColors, setPick, setStatus, focus, ctxOpacity, fixed, pal, paneStyles, paneTrace, paneHidden, paneExplode, tile, layout])
 
   // Point sets (e.g. RNA spots): focused cell's points full, others faint.
   useEffect(() => {
