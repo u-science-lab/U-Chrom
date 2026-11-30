@@ -182,7 +182,7 @@ def read_orca_fits(
         spot["stray"] = stray[ti[rows], bc[rows] - 1]
         for c in fit_columns:
             if c in data:
-                spot[c] = data[c].to_numpy(np.float64)[rows]
+                spot[c] = data[c].to_numpy(np.float32)[rows]
         spot[["x", "y", "z"]] = xyz[rows]
         detected = np.isfinite(poly[:, :n_loci, 0]) & ~stray[:, :n_loci]
         first = data.groupby("s", sort=True).head(1).set_index("s")

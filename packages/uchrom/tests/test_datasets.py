@@ -166,3 +166,21 @@ def test_atlas_list_download_and_local_copy(monkeypatch, tmp_path):
     (data / "atlas" / "toy.cdz").unlink()
     with pytest.raises(FileNotFoundError, match="fetch"):
         ds.atlas("toy", local=True)
+
+
+def test_a_manual_download_is_checked_not_fetched(monkeypatch, tmp_path):
+    """A file its source refuses to scripts (``manual``): fetch names the page and the path, then checks the copy."""
+    content = b"downloaded by hand"
+    good = hashlib.md5(content).hexdigest()
+    monkeypatch.setitem(_sources.DATASETS, "by_hand", {
+        "files": [("by_hand/a.bin", "https://example.org/dataset-page")], "md5": {"by_hand/a.bin": good},
+        "manual": {"by_hand/a.bin": "the page's download button"}, "size_mb": 0, "description": "by hand"})
+    root = tmp_path / "data"
+    with pytest.raises(FileNotFoundError, match="example.org/dataset-page"):
+        ds.fetch("by_hand", root=root, verbose=False)
+    (root / "by_hand").mkdir(parents=True)
+    (root / "by_hand" / "a.bin").write_bytes(content)
+    assert ds.fetch("by_hand", root=root, verbose=False) == root / "by_hand" / "a.bin"
+    (root / "by_hand" / "a.bin").write_bytes(b"truncated")
+    with pytest.raises(IOError, match="md5"):
+        ds.fetch("by_hand", root=root, verbose=False)

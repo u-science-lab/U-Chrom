@@ -414,3 +414,300 @@ register(Loader(
     store="cheng2026_mina/cheng2026_ramos_3rr.chromdata.zarr", sources=("cheng2026_mina",),
     description="Cheng 2026 10-kb tracing of the IGH 3'RR super-enhancers (8 bins) in RAD21-degron Ramos cells, 0-12 h "
                 "of RAD21 degradation"))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Buckley et al. 2026 (Nature, doi:10.1038/s41586-026-11311-y): ORCA of the clustered protocadherin locus in mouse
+# olfactory epithelium, Dryad doi:10.5061/dryad.cfxpnvxpn (CC0).  The deposit's ORCA.7z holds the per-FOV
+# ChromTracer tables (``Data/Expt<n>/ORCA_Fits/*_ORCA_Fits.csv``), the authors' processed tables (``Other/``) and
+# their MATLAB code; it is downloaded by hand (Dryad refuses scripts) and unpacked once without the STORM fits and
+# cell segmentations (66 GB the stores do not use).
+
+_BUCKLEY2026 = ("Buckley et al. 2026, Nature (doi:10.1038/s41586-026-11311-y), Dryad doi:10.5061/dryad.cfxpnvxpn "
+                "(CC0)")
+#: how the authors' scripts read each experiment (``uchrom.io.read_orca_fits`` ``method``): Fig. 1 / 2 / 3 / 4 and
+#: Extended Data Figs. 1 / 4 / 6 / 8 / 9 call TableToPolymer per FOV, Fig. 5 and Extended Data Figs. 2 / 10
+#: CombineFOVdataFromFolder
+BUCKLEY2026_METHOD = {1: "CombineFOVdataFromFolder", 2: "CombineFOVdataFromFolder", 3: "CombineFOVdataFromFolder",
+                      4: "TableToPolymer", 5: "TableToPolymer", 6: "TableToPolymer",
+                      7: "CombineFOVdataFromFolder", 8: "CombineFOVdataFromFolder"}
+BUCKLEY2026_GENOTYPE = {1: "WT", 2: "WT", 3: "WT", 4: "WT", 5: "WT", 6: "WT", 7: "Rad21cKO", 8: "Setdb1cKO"}
+#: barcodes of the heterochromatin domain (the authors' ``hetDomain = [2:14 29:67]``)
+BUCKLEY2026_HET_BARCODES = tuple(range(2, 15)) + tuple(range(29, 68))
+#: the authors' trace QC: 25 <= barcodes detected <= 86 of 90 (``getGoodIndices`` of every figure script)
+BUCKLEY2026_QC = (25, 86)
+
+
+def buckley2026_barcodes() -> pd.DataFrame:
+    """The 90 ORCA barcodes (10 kb, chr18:36.80-38.00 Mb, mm10; Supplementary Table 5): ``barcode`` (1-90 = the
+    tables' ``readout``), ``chrom``, ``start``, ``end``, ``name``."""
+    t = pd.read_csv(Path(__file__).with_name("buckley2026_barcodes_mm10.tsv"), sep="\t")
+    t["name"] = "barcode " + t["barcode"].astype(str)
+    return t
+
+
+def _buckley2026_data(root: Path) -> Path:
+    """``Data/`` of the deposit, unpacked once from the hand-downloaded ORCA.7z (``7z`` / ``7za`` / ``7zz`` on the
+    PATH, else ``py7zr``), without ``Storm_Fits/`` and ``Cell_Segmentations/``."""
+    import shutil
+    import subprocess
+
+    from . import fetch
+
+    fetch("buckley2026_orca", root=root)
+    base = root / "buckley2026_orca"
+    data = base / "ORCA" / "MANUSCRIPT_CODE_AND_DATA" / "Data"
+    done = base / "ORCA" / ".unpacked"
+    if not done.exists():
+        archive = base / "raw" / "ORCA.7z"
+        exe = shutil.which("7z") or shutil.which("7za") or shutil.which("7zz")
+        if exe:
+            subprocess.run([exe, "x", "-y", f"-o{base / 'ORCA'}", str(archive), "-xr!Storm_Fits",
+                            "-xr!Cell_Segmentations"], check=True, stdout=subprocess.DEVNULL)
+        else:
+            import py7zr
+
+            with py7zr.SevenZipFile(archive) as z:
+                names = [n for n in z.getnames() if "/Storm_Fits" not in n and "/Cell_Segmentations" not in n]
+                z.extract(path=base / "ORCA", targets=names)
+        done.touch()
+    return data
+
+
+def buckley2026_fits(data: Path, expt: int) -> list:
+    """The ``*_ORCA_Fits.csv`` of an experiment in the order the authors' scripts list them (by name)."""
+    return sorted((Path(data) / f"Expt{expt}" / "ORCA_Fits").glob("*_ORCA_Fits.csv"), key=lambda p: p.name.lower())
+
+
+def _buckley2026_expt(data: Path, expt: int):
+    """One experiment read the authors' way, every trace kept: ``traces``: ``experiment``, ``genotype``,
+    ``n_detected``, ``qc_pass`` (25-86 of 90), ``stack_index`` (the index the authors' tables use)."""
+    from uchrom.io import read_orca_fits
+
+    cd = read_orca_fits(buckley2026_fits(data, expt), buckley2026_barcodes(), method=BUCKLEY2026_METHOD[expt],
+                        qc_detected=BUCKLEY2026_QC, trace_prefix=f"e{expt}_", genome_assembly="mm10")
+    cd.traces.insert(0, "experiment", f"Expt{expt}")
+    cd.traces.insert(1, "genotype", BUCKLEY2026_GENOTYPE[expt])
+    cd.uns["orca_fits"] = {f"Expt{expt}": cd.uns["orca_fits"]}
+    return cd
+
+
+def _buckley2026_concat(parts):
+    from chromdata import ChromData
+
+    if len(parts) == 1:
+        return parts[0]
+    spots = pd.concat([p.spots[["trace_id", "bin_id"] + (["cell_id"] if "cell_id" in p.spots else [])]
+                       .astype({"trace_id": str}) for p in parts], ignore_index=True)
+    uns = dict(parts[0].uns)
+    uns["orca_fits"] = {k: v for p in parts for k, v in p.uns["orca_fits"].items()}
+    return ChromData(coords=np.concatenate([p.coords for p in parts]), spots=spots, bins=parts[0].bins,
+                     spot_tracks=pd.concat([p.spot_tracks for p in parts], ignore_index=True),
+                     traces=pd.concat([p.traces for p in parts]), uns=uns)
+
+
+def _buckley2026_finish(cd, experiments, what: str):
+    """Barcode annotation, provenance."""
+    het = np.isin(np.arange(1, len(cd.bins) + 1), BUCKLEY2026_HET_BARCODES)
+    cd.bin_tracks = pd.DataFrame({"barcode": np.arange(1, len(cd.bins) + 1),
+                                  "pcdh_domain": np.where(het, "heterochromatin", "euchromatin")}, index=cd.bins.index)
+    cd.uns.update({
+        "genome_assembly": "mm10", "xyz_unit": "nm",
+        "coordinates": "nm, drift-corrected, local to each trace's image crop (the fiducial at locus_x / locus_y of "
+                       "its field of view); traces of different crops overlap",
+        "qc": "qc_pass = 25 <= n_detected <= 86 of the 90 barcodes, the authors' getGoodIndices (strays of "
+              "RemoveBadPts excluded for the CombineFOVdataFromFolder experiments)",
+        "source": f"{_BUCKLEY2026}: ORCA.7z, Data/{'+'.join(f'Expt{e}' for e in experiments)}; {what}"})
+    return cd
+
+
+def _buckley2026_cell_positions(cd, source_note: str):
+    """Cell centres inferred from the fiducial positions of their traces (mean ``locus_x`` / ``locus_y``, nm in the
+    field of view; not the frame of the spot coordinates)."""
+    t = cd.traces[cd.traces["cell_id"].notna()]
+    pos = t.groupby("cell_id", observed=True)[["locus_x", "locus_y"]].mean()
+    cd.set_cell_positions(pos.to_numpy(), cell_ids=list(pos.index), unit="nm", frame="fov", region_col="fov",
+                          in_coords_frame=False, status="inferred",
+                          source=f"mean fiducial position (locusX / locusY of the ORCA fits) of the cell's traces; "
+                                 f"{source_note}")
+
+
+def _buckley2026_attach_cells(cd, trace_cell: pd.Series, cells: pd.DataFrame):
+    """Put ``cell_id`` on traces / spots and keep the cells that have a trace."""
+    from chromdata import ChromData
+
+    traces = cd.traces.copy()
+    traces["cell_id"] = trace_cell.reindex(traces.index).astype(object)
+    spot_cell = traces["cell_id"].reindex(cd.spots["trace_id"].astype(str)).to_numpy()
+    spots = cd.spots[["trace_id", "bin_id"]].astype({"trace_id": str}).copy()
+    spots["cell_id"] = pd.Series(spot_cell, dtype=object).where(pd.notna(spot_cell), None)
+    has = traces["cell_id"].dropna().unique()
+    cells = cells.loc[cells.index.isin(has)].copy()
+    cells["n_traces"] = traces.groupby("cell_id")["fov"].size().reindex(cells.index).astype(int)
+    return ChromData(coords=np.asarray(cd.coords), spots=spots, bins=cd.bins, spot_tracks=cd.spot_tracks,
+                     bin_tracks=cd.bin_tracks, traces=traces, cells=cells, uns=cd.uns)
+
+
+def build_buckley2026_oe_development(root: Path, out: Path):
+    """Expt4: whole olfactory epithelium, ORCA of the Pcdh cluster with RNA FISH of the developmental markers
+    (Icam1, Ascl1, Tex15, Gap43, Omp) in the same cells; the authors' segmented cells (``Other/cellData.csv``:
+    marker counts, soft stage call ``cell_type`` = HBC / GBC / INP / iOSN / mOSN / undetermined and its confidence)
+    joined to their traces by stack index.  ``in_paper_analysis``: the traces of Fig. 1 — per stage the top-K cells
+    by confidence (K = the number of HBC cells), traces passing QC."""
+    data = _buckley2026_data(root)
+    cd = _buckley2026_expt(data, 4)
+    cells = pd.read_csv(data / "Expt4" / "Other" / "cellData.csv", dtype={"fiducials": str})
+    cells["cell_id"] = "e4_f" + cells["FOV"].astype(str) + "_c" + cells["ID"].astype(str)
+    fid = cells[["cell_id", "fiducials"]].dropna()
+    fid = fid.assign(stack_index=fid["fiducials"].str.split()).explode("stack_index")
+    fid["stack_index"] = fid["stack_index"].astype(float).astype(np.int64)
+    if fid["stack_index"].duplicated().any():
+        raise ValueError("buckley2026 Expt4: a trace in two cells")
+    by_stack = pd.Series(cd.traces.index, index=cd.traces["stack_index"].astype("Int64").to_numpy())
+    trace_cell = pd.Series(fid["cell_id"].to_numpy(), index=by_stack.reindex(fid["stack_index"]).to_numpy())
+    trace_cell = trace_cell[trace_cell.index.notna()]
+    # Fig. 1 buckets: per stage the top-K rows by Stage_conf (descending, stable), K = number of HBC cells
+    k = int((cells["Stage_soft"] == "HBC").sum())
+    top = []
+    for stage in ("HBC", "GBC", "INP", "iOSN", "mOSN"):
+        rows = cells[cells["Stage_soft"] == stage]
+        top.append(rows.iloc[np.argsort(-rows["Stage_conf"].to_numpy(), kind="stable")[:k]])
+    top_cells = set(pd.concat(top)["cell_id"])
+    out_cells = pd.DataFrame({"fov": cells["FOV"].to_numpy(), "cell_label": cells["ID"].to_numpy(),
+                              "cell_type": cells["Stage_soft"].to_numpy(),
+                              "stage_confidence": cells["Stage_conf"].to_numpy(),
+                              "in_fig1_top_k": cells["cell_id"].isin(top_cells).to_numpy()},
+                             index=pd.Index(cells["cell_id"], name="cell_id"))
+    for g in ("icam1", "ascl1", "tex15", "gap43", "omp"):
+        out_cells[f"rna.{g.capitalize()}"] = cells[g].to_numpy(np.float32)
+    cd = _buckley2026_finish(cd, [4], "cells from Other/cellData.csv")
+    cd = _buckley2026_attach_cells(cd, trace_cell, out_cells)
+    t = cd.traces
+    t["cell_type"] = cd.cells["cell_type"].reindex(t["cell_id"]).to_numpy()
+    t["in_paper_analysis"] = t["qc_pass"] & t["cell_id"].isin(top_cells).to_numpy()
+    _buckley2026_cell_positions(cd, "Expt4")
+    return cd
+
+
+def build_buckley2026_mosn_genotypes(root: Path, out: Path):
+    """Expt1 (WT), Expt7 (Rad21cKO) and Expt8 (Setdb1cKO): mature olfactory sensory neurons sorted by their
+    tdTomato reporter, read as Fig. 5 reads them (CombineFOVdataFromFolder: strays flagged).  No cells: the traces
+    are alleles of sorted neurons.  ``in_paper_analysis`` = ``qc_pass`` (Fig. 5 uses every good trace)."""
+    data = _buckley2026_data(root)
+    cd = _buckley2026_concat([_buckley2026_expt(data, e) for e in (1, 7, 8)])
+    cd.traces["in_paper_analysis"] = cd.traces["qc_pass"]
+    return _buckley2026_finish(cd, [1, 7, 8], "mOSNs sorted by tdTomato (Omp-IRES-Cre / tdTomato reporter)")
+
+
+def build_buckley2026_oe_dna(root: Path, out: Path):
+    """Expt2 and Expt3: whole olfactory epithelium, DNA only (the two replicates of Extended Data Fig. 2e-g), read
+    with CombineFOVdataFromFolder.  ``in_paper_analysis`` = ``qc_pass``."""
+    data = _buckley2026_data(root)
+    cd = _buckley2026_concat([_buckley2026_expt(data, e) for e in (2, 3)])
+    cd.traces["in_paper_analysis"] = cd.traces["qc_pass"]
+    return _buckley2026_finish(cd, [2, 3], "whole OE, DNA only")
+
+
+def _gene(name: str) -> str:
+    """The authors' column ``pcdhga11`` -> the gene symbol ``Pcdhga11``."""
+    return "P" + name[1:]
+
+
+def build_buckley2026_oe_pcdh_rna(root: Path, out: Path):
+    """Expt6: whole OE, ORCA with RNA FISH of 32 Pcdh isoforms and Omp.  Per trace the distance to the nearest RNA
+    punctum of each gene (``nascent_dist.<gene>``, voxel units; the authors call a locus transcribing a gene below
+    8, ``Other/traceTableNearestDists.xlsx``); the authors' cells (``Other/cellData.xlsx``: traces per cell, Omp
+    puncta).  ``in_paper_analysis``: traces passing QC in Omp+ cells (Figs. 3, 4)."""
+    data = _buckley2026_data(root)
+    cd = _buckley2026_expt(data, 6)
+    other = data / "Expt6" / "Other"
+    near = pd.read_excel(other / "traceTableNearestDists.xlsx")
+    by_stack = pd.Series(cd.traces.index, index=cd.traces["stack_index"].astype("Int64").to_numpy())
+    near.index = by_stack.reindex(near["TraceID"]).to_numpy()
+    near = near[near.index.notna()]
+    genes = [c for c in near.columns if c.startswith("pcdh")]
+    cells = pd.read_excel(other / "cellData.xlsx")
+    cells["cell_id"] = "e6_c" + cells["CellID"].astype(str)
+    fid = cells.melt(id_vars=["cell_id"], value_vars=[c for c in cells if c.startswith("fiducials_")]).dropna()
+    fid["value"] = fid["value"].astype(np.int64)
+    if fid["value"].duplicated().any():
+        raise ValueError("buckley2026 Expt6: a trace in two cells")
+    trace_cell = pd.Series(fid["cell_id"].to_numpy(), index=by_stack.reindex(fid["value"]).to_numpy())
+    trace_cell = trace_cell[trace_cell.index.notna()]
+    out_cells = pd.DataFrame({"cell_label": cells["CellID"].to_numpy(), "rna.Omp": cells["omp_puncta"].to_numpy(),
+                              "omp_positive": (cells["omp_puncta"] > 0).to_numpy()},
+                             index=pd.Index(cells["cell_id"], name="cell_id"))
+    cd = _buckley2026_finish(cd, [6], "nascent-RNA distances from Other/traceTableNearestDists.xlsx, cells from "
+                                      "Other/cellData.xlsx")
+    for g in genes:
+        cd.traces[f"nascent_dist.{_gene(g)}"] = near[g].reindex(cd.traces.index).astype(np.float32).to_numpy()
+    cd.uns["nascent_rna"] = {"unit": "voxel", "threshold": 8, "genes": [_gene(g) for g in genes],
+                             "note": "distance from the trace to the nearest RNA punctum of the gene; < 8 voxels = "
+                                     "nascent transcription (Methods; Fig. 3 uses 31 genes, all but Pcdhb1)"}
+    cd = _buckley2026_attach_cells(cd, trace_cell, out_cells)
+    fov = cd.traces.groupby("cell_id", observed=True)["fov"].agg(lambda s: int(s.iloc[0]))
+    cd.cells.insert(0, "fov", fov.reindex(cd.cells.index).to_numpy())
+    cd.traces["omp_positive"] = cd.cells["omp_positive"].reindex(cd.traces["cell_id"]).fillna(False).to_numpy(bool)
+    cd.traces["in_paper_analysis"] = cd.traces["qc_pass"] & cd.traces["omp_positive"]
+    _buckley2026_cell_positions(cd, "Expt6")
+    return cd
+
+
+def build_buckley2026_oe_storm(root: Path, out: Path):
+    """Expt5: whole OE, ORCA with H3K9me3 STORM and RNA FISH of the cell-type markers and 11+ Pcdh isoforms.  The
+    authors' trace tables give, for the traces inside segmented cells, the cell (``cellID`` per FOV), Omp status and
+    the nearest-RNA distance per gene (voxel units; transcribing below 13 on this microscope), and for the Omp+ traces
+    the H3K9me3 STORM signal around the locus (``storm_signal``, ``Other/traceTableStorm.xlsx``).
+    ``in_paper_analysis``: the Omp+ traces of traceTableStorm passing QC (Fig. 2)."""
+    data = _buckley2026_data(root)
+    cd = _buckley2026_expt(data, 5)
+    other = data / "Expt5" / "Other"
+    unf = pd.read_excel(other / "traceTableUnfiltered.xlsx")
+    storm = pd.read_excel(other / "traceTableStorm.xlsx")
+    by_stack = pd.Series(cd.traces.index, index=cd.traces["stack_index"].astype("Int64").to_numpy())
+    genes = [c for c in storm.columns if c.startswith("pcdh")]
+    genes += [c for c in unf.columns if c.startswith("pcdh") and c not in genes]
+    tab = unf.set_index("TraceID").combine_first(storm.set_index("TraceID")[genes + ["storm_signal_zweighted"]])
+    tab.index = by_stack.reindex(tab.index).to_numpy()
+    tab = tab[tab.index.notna()]
+    has_cell = tab["cellID"].notna()
+    trace_cell = ("e5_f" + tab.loc[has_cell, "FOV"].astype(int).astype(str) + "_c"
+                  + tab.loc[has_cell, "cellID"].astype(int).astype(str))
+    cells = tab[has_cell].assign(cell_id=trace_cell.to_numpy()).groupby("cell_id").agg(
+        fov=("FOV", "first"), cell_label=("cellID", "first"), omp_positive=("isOmp", "max"))
+    cells["fov"] = cells["fov"].astype(int)
+    cells["cell_label"] = cells["cell_label"].astype(int)
+    cells["omp_positive"] = cells["omp_positive"].astype(bool)
+    cd = _buckley2026_finish(cd, [5], "nascent-RNA distances and STORM signal from Other/traceTableUnfiltered.xlsx "
+                                      "and Other/traceTableStorm.xlsx")
+    t = cd.traces
+    t["in_trace_table"] = t.index.isin(tab.index)
+    t["omp_positive"] = tab["isOmp"].reindex(t.index).fillna(0).astype(bool).to_numpy()
+    t["storm_signal"] = tab["storm_signal_zweighted"].reindex(t.index).astype(np.float32).to_numpy()
+    for g in sorted(genes, key=lambda g: genes.index(g)):
+        t[f"nascent_dist.{_gene(g)}"] = tab[g].reindex(t.index).astype(np.float32).to_numpy()
+    t["in_paper_analysis"] = t["qc_pass"] & t.index.isin(by_stack.reindex(storm["TraceID"]).dropna())
+    cd.uns["nascent_rna"] = {"unit": "voxel", "threshold": 13, "genes": [_gene(g) for g in genes],
+                             "note": "distance from the trace to the nearest RNA punctum of the gene; < 13 voxels = "
+                                     "nascent transcription on this microscope (Fig. 2; 8 on the Expt6 microscope)"}
+    cd.uns["storm"] = {"column": "storm_signal", "note": "H3K9me3 STORM localisations around the locus, z-weighted "
+                                                         "(the authors' storm_signal_zweighted; Omp+ traces only)"}
+    cd = _buckley2026_attach_cells(cd, trace_cell, cells)
+    _buckley2026_cell_positions(cd, "Expt5")
+    return cd
+
+
+for _name, _build, _desc in (
+        ("buckley2026_oe_development", build_buckley2026_oe_development,
+         "Buckley 2026 ORCA of the Pcdh cluster (90 x 10 kb, mm10) in whole olfactory epithelium with marker RNA FISH "
+         "and the authors' cell stages (Expt4, Fig. 1)"),
+        ("buckley2026_mosn_genotypes", build_buckley2026_mosn_genotypes,
+         "Buckley 2026 ORCA of the Pcdh cluster in sorted mature OSNs: WT, Rad21cKO, Setdb1cKO (Expt1, 7, 8; Fig. 5)"),
+        ("buckley2026_oe_dna", build_buckley2026_oe_dna,
+         "Buckley 2026 ORCA of the Pcdh cluster in whole olfactory epithelium, DNA only (Expt2, 3)"),
+        ("buckley2026_oe_pcdh_rna", build_buckley2026_oe_pcdh_rna,
+         "Buckley 2026 ORCA of the Pcdh cluster with RNA FISH of 32 Pcdh isoforms and Omp (Expt6, Figs. 3, 4)"),
+        ("buckley2026_oe_storm", build_buckley2026_oe_storm,
+         "Buckley 2026 ORCA of the Pcdh cluster with H3K9me3 STORM and Pcdh RNA FISH (Expt5, Fig. 2)")):
+    register(Loader(name=_name, build=_build, store=f"buckley2026_orca/{_name}.chromdata.zarr",
+                    sources=("buckley2026_orca",), description=_desc))
