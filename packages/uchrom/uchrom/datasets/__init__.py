@@ -105,6 +105,10 @@ def fetch(name: str, *, root: Optional[Path] = None, extract: bool = True, verbo
 
     def one(item):
         rel, url = item
+        if rel in entry.get("manual", ()) and not (root / rel).exists():
+            raise FileNotFoundError(
+                f"{name}: {rel} cannot be downloaded by script; download it in a browser from {url} and put it at "
+                f"{root / rel} ({entry['manual'][rel]}), then fetch again (its md5 is checked)")
         dest = download(url, root / rel, entry.get("description", name), entry.get("size_mb", 0), verbose=verbose)
         want = entry.get("md5", {}).get(rel)
         if want and md5(dest) != want:

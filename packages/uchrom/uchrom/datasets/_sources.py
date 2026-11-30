@@ -4,8 +4,10 @@ Paths are relative to the data directory (:func:`uchrom.datasets.data_dir`).  An
 ``filename`` + ``url`` (one file) or ``files``: ``(relative path, url)`` pairs (or a function returning
 them); optional ``md5`` (relative path -> md5), ``extract`` ((destination, archive URL, member suffix):
 one member streamed out of a .tar.gz), ``extract_many`` ((destination dir, archive URL, member regex)),
-``parallel`` (concurrent downloads), ``size_mb``, ``description``, ``default`` (an input of the tutorials:
-fetched by ``python -m uchrom.datasets fetch --default``; False unless set), ``fig3`` (an input of the paper's
+``parallel`` (concurrent downloads), ``manual`` (relative path -> note: a file its source refuses to scripts,
+downloaded by hand from its URL, the dataset page, and put at the path; ``fetch`` then checks it instead of
+downloading), ``size_mb``, ``description``, ``default`` (an input of the tutorials: fetched by
+``python -m uchrom.datasets fetch --default``; False unless set), ``fig3`` (an input of the paper's
 Fig. 3), ``build`` (made by a function of ``_builders`` instead of downloaded).
 """
 
