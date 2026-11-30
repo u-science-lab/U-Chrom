@@ -544,8 +544,10 @@ def _buckley2026_attach_cells(cd, trace_cell: pd.Series, cells: pd.DataFrame):
     has = traces["cell_id"].dropna().unique()
     cells = cells.loc[cells.index.isin(has)].copy()
     cells["n_traces"] = traces.groupby("cell_id")["fov"].size().reindex(cells.index).astype(int)
-    return ChromData(coords=np.asarray(cd.coords), spots=spots, bins=cd.bins, spot_tracks=cd.spot_tracks,
-                     bin_tracks=cd.bin_tracks, traces=traces, cells=cells, uns=cd.uns)
+    out = ChromData(coords=np.asarray(cd.coords), spots=spots, bins=cd.bins, spot_tracks=cd.spot_tracks,
+                    traces=traces, cells=cells, uns=cd.uns)
+    out.bin_tracks = cd.bin_tracks
+    return out
 
 
 def build_buckley2026_oe_development(root: Path, out: Path):
