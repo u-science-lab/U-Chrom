@@ -158,7 +158,10 @@ def main():
         n_paper, det_paper, _ = TABLE4[e]
         res["table4"][f"Expt{e}"] = {
             "traces": int((cd.traces["experiment"] == f"Expt{e}").sum()), "qc_pass": int(len(good)),
-            "qc_paper": n_paper, "median_detected_per_trace": float(good["n_detected"].median()),
+            "qc_paper": n_paper,
+            "qc_window_all_fovs": int(cd.traces.loc[cd.traces["experiment"] == f"Expt{e}", "n_detected"]
+                                      .between(25, 86).sum()),
+            "median_detected_per_trace": float(good["n_detected"].median()),
             "median_detection_per_barcode_x90": round(float(np.median(eff) * 90), 2), "median_paper": det_paper}
         print(f"Expt{e}", res["table4"][f"Expt{e}"], flush=True)
         if e == 3:                                                 # Extended Data Fig. 2g

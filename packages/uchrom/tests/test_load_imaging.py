@@ -111,3 +111,43 @@ def test_huang2021_sox2_real(tmp_path):
     sp = cd.spots_with_loci()
     blank = (sp["allele"] == "129").to_numpy() & (sp["pos"] == 26).to_numpy()
     assert np.isnan(cd.coords[blank]).all() and blank.sum() == 1416
+
+
+def test_buckley2026_barcodes_are_table5():
+    from uchrom.datasets._load_imaging import buckley2026_barcodes
+
+    b = buckley2026_barcodes()
+    assert len(b) == 90 and list(b["barcode"]) == list(range(1, 91)) and set(b["chrom"]) == {"chr18"}
+    assert b["start"].iloc[0] == 36_800_000 and b["end"].iloc[-1] == 38_000_000
+    assert (b["start"].to_numpy()[1:] >= b["end"].to_numpy()[:-1]).all()
+    assert ((b["end"] - b["start"]).iloc[:-1] == 10_000).all()
+
+
+def test_buckley2026_genotypes_on_a_miniature(monkeypatch, tmp_path):
+    """The genotype store built from the Expt1 fixture copied as Expt1, Expt7 and Expt8."""
+    import shutil
+
+    from uchrom.datasets import _load_imaging
+
+    from tests import FIXTURES
+
+    for e in (1, 7, 8):
+        (tmp_path / f"Expt{e}" / "ORCA_Fits").mkdir(parents=True)
+        shutil.copy(FIXTURES / "orca_fits" / "expt1" / "052_ORCA_Fits.csv", tmp_path / f"Expt{e}" / "ORCA_Fits")
+    monkeypatch.setattr(_load_imaging, "_buckley2026_data", lambda root: tmp_path)
+    cd = _load_imaging.build_buckley2026_mosn_genotypes(tmp_path, tmp_path / "out")
+    t = cd.traces
+    assert cd.n_traces == 18 and t.groupby("genotype").size().to_dict() == {"Rad21cKO": 6, "Setdb1cKO": 6, "WT": 6}
+    assert (t["in_paper_analysis"] == t["qc_pass"]).all() and t["qc_pass"].sum() == 12
+    assert set(cd.uns["orca_fits"]) == {"Expt1", "Expt7", "Expt8"} and cd.uns["xyz_unit"] == "nm"
+    assert cd.bin_tracks["pcdh_domain"].value_counts().to_dict() == {"heterochromatin": 52, "euchromatin": 38}
+    assert cd.spot_tracks["stray"].any()
+
+
+def test_the_buckley2026_loaders_are_registered():
+    from uchrom.datasets._loaders import loaders
+
+    known = loaders()
+    names = {"buckley2026_oe_development", "buckley2026_mosn_genotypes", "buckley2026_oe_dna",
+             "buckley2026_oe_pcdh_rna", "buckley2026_oe_storm"}
+    assert names <= set(known) and all(known[n].sources == ("buckley2026_orca",) for n in names)
