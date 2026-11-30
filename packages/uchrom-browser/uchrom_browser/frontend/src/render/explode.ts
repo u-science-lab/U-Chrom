@@ -110,7 +110,8 @@ const tileCache = new WeakMap<Geometry, TileShifts>()
  * cells_overlap) — where the cells otherwise sit on top of each other.  From the dataset's whole (root) geometry,
  * so subset layers move with their cells; cached per geometry.
  */
-export function tileShifts(root: Geometry): TileShifts {
+export function tileShifts(root: Geometry, place: CellPlaces | null = null): TileShifts {
+  if (place) return placeShifts(root, place)
   const hit = tileCache.get(root)
   if (hit) return hit
   const { header, positions: P, offsets: off } = root
@@ -151,6 +152,120 @@ export function tileShifts(root: Geometry): TileShifts {
   }
   tileCache.set(root, out)
   return out
+}
+
+/** Measured cell positions (a cell-position set of the dataset) for laying out cells that share one frame. */
+export interface CellPlaces {
+  cell_ids: string[]
+  x: number[]
+  y: number[]
+  /** the region (field of view, section) of each cell; positions of different regions are not comparable */
+  regions?: (string | null)[] | null
+  /** coordinate units per position unit */
+  scale: number
+  /** y grows downwards (image rows): flipped so the layout matches the Spatial view */
+  yDown: boolean
+}
+
+const placeCache = new WeakMap<Geometry, WeakMap<CellPlaces, TileShifts>>()
+
+/**
+ * Cells laid out at their measured positions: each cell's centroid moved to its position (x-y; z centred), the
+ * regions (fields of view) side by side on a square grid spaced by the largest region, so the 3-D view of all cells
+ * shows each field as the Spatial view does.  Cells without a position go on a grid after the regions.
+ */
+export function placeShifts(root: Geometry, place: CellPlaces): TileShifts {
+  let byPlace = placeCache.get(root)
+  const hit = byPlace?.get(place)
+  if (hit) return hit
+  const { header, positions: P, offsets: off } = root
+  const sums = new Map<string, number[]>() // x, y, z, n, max extent
+  const lo = new Map<string, number[]>()
+  header.segments.forEach((seg, i) => {
+    const cell = seg.cell_id ?? seg.trace_id
+    let s = sums.get(cell)
+    if (!s) {
+      sums.set(cell, (s = [0, 0, 0, 0]))
+      lo.set(cell, [Infinity, Infinity, -Infinity, -Infinity])
+    }
+    const b = lo.get(cell)!
+    for (let p = off[i]; p < off[i + 1]; p++) {
+      const x = P[3 * p]
+      const y = P[3 * p + 1]
+      const z = P[3 * p + 2]
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue
+      s[0] += x
+      s[1] += y
+      s[2] += z
+      s[3]++
+      b[0] = Math.min(b[0], x)
+      b[1] = Math.min(b[1], y)
+      b[2] = Math.max(b[2], x)
+      b[3] = Math.max(b[3], y)
+    }
+  })
+  let cellSize = 1e-9
+  lo.forEach((b) => { if (b[2] >= b[0]) cellSize = Math.max(cellSize, b[2] - b[0], b[3] - b[1]) })
+  // positions by region, in coordinate units (y up)
+  const regions = new Map<string, { cells: string[]; xs: number[]; ys: number[] }>()
+  const where = new Map<string, [string, number, number]>()
+  place.cell_ids.forEach((c, k) => {
+    if (!sums.has(c) || !Number.isFinite(place.x[k]) || !Number.isFinite(place.y[k])) return
+    const r = String(place.regions?.[k] ?? '')
+    const x = place.x[k] * place.scale
+    const y = (place.yDown ? -1 : 1) * place.y[k] * place.scale
+    where.set(c, [r, x, y])
+    let g = regions.get(r)
+    if (!g) regions.set(r, (g = { cells: [], xs: [], ys: [] }))
+    g.cells.push(c)
+    g.xs.push(x)
+    g.ys.push(y)
+  })
+  const box = new Map<string, number[]>()
+  let span = 0
+  regions.forEach((g, r) => {
+    const b = [Infinity, Infinity, -Infinity, -Infinity]
+    g.xs.forEach((x, i) => { b[0] = Math.min(b[0], x); b[1] = Math.min(b[1], g.ys[i]); b[2] = Math.max(b[2], x); b[3] = Math.max(b[3], g.ys[i]) })
+    box.set(r, b)
+    span = Math.max(span, b[2] - b[0], b[3] - b[1])
+  })
+  const step = 1.15 * (span + cellSize)
+  const names = [...regions.keys()]
+  const loose = [...sums.keys()].filter((c) => !where.has(c) && sums.get(c)![3] > 0)
+  const cols = Math.ceil(Math.sqrt(names.length + (loose.length ? 1 : 0)))
+  const out: TileShifts = new Map()
+  names.forEach((r, k) => {
+    const b = box.get(r)!
+    const ox = (k % cols) * step - b[0]
+    const oy = -Math.floor(k / cols) * step - b[3]
+    for (const c of regions.get(r)!.cells) {
+      const s = sums.get(c)!
+      if (!s[3]) continue
+      const [, x, y] = where.get(c)!
+      out.set(c, [ox + x - s[0] / s[3], oy + y - s[1] / s[3], -s[2] / s[3]])
+    }
+  })
+  if (loose.length) {
+    // cells without a position: a grid of their own in the next slot
+    const k = names.length
+    const inner = Math.ceil(Math.sqrt(loose.length))
+    const g = 1.15 * cellSize
+    loose.forEach((c, j) => {
+      const s = sums.get(c)!
+      out.set(c, [(k % cols) * step + (j % inner) * g - s[0] / s[3], -Math.floor(k / cols) * step - Math.floor(j / inner) * g - s[1] / s[3], -s[2] / s[3]])
+    })
+  }
+  if (!byPlace) placeCache.set(root, (byPlace = new WeakMap()))
+  byPlace.set(place, out)
+  return out
+}
+
+/** Coordinate units per one `from` unit, for `to` the unit of the coordinates; null when unknown. */
+export function unitScale(from: string | null | undefined, to: string | null | undefined): number | null {
+  const nm: Record<string, number> = { nm: 1, nanometer: 1, nanometre: 1, um: 1e3, 'µm': 1e3, 'μm': 1e3, micron: 1e3, micrometer: 1e3, micrometre: 1e3, mm: 1e6 }
+  const a = nm[String(from ?? '').trim().toLowerCase()]
+  const b = nm[String(to ?? '').trim().toLowerCase()]
+  return a && b ? a / b : null
 }
 
 /** `geom` with every segment moved by its cell's grid shift (cells missing from `shifts` stay put). */

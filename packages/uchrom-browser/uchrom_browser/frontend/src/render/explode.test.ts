@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { decodeGeometry } from '../api'
 import { encodeGeometry } from '../testing'
 import { subsetGeometry } from './partition'
-import { explodeGeometry, explodeOffsets, tileGeometry, tileShifts } from './explode'
+import { explodeGeometry, explodeOffsets, tileGeometry, tileShifts, unitScale } from './explode'
 
 /**
  * Two cells.  Cell a: chr1 = 2 spots around (-1, 0, 0), chr2 = 2 spots around (3, 0, 0)
@@ -91,5 +91,35 @@ describe('cells side by side', () => {
     // a subset (cell a's chr2) moves as in the whole geometry
     const sub = subsetGeometry(g, (s) => s.trace_id === 'a2')
     expect(pts(tileGeometry(sub, shifts).positions)).toEqual([[2, -1, 0], [2, 1, 0]])
+  })
+})
+
+describe('cells at their measured positions', () => {
+  it('moves each cell centroid to its position (scaled, y flipped for image rows); z centred', () => {
+    const g = geom()
+    // cell a centroid (1, 0, 0); cell b one spot.  Positions in µm, coordinates in nm, one region
+    const place = { cell_ids: ['a', 'b'], x: [1, 3], y: [2, 2], regions: ['f1', 'f1'], scale: 1000, yDown: false }
+    const out = pts(tileGeometry(g, tileShifts(g, place)).positions)
+    const ca = out.slice(0, 4).reduce((m, p) => [m[0] + p[0] / 4, m[1] + p[1] / 4, m[2] + p[2] / 4], [0, 0, 0])
+    // region box [1000, 2000]-[3000, 2000]: its top-left corner goes to (0, 0)
+    expect(ca[0]).toBeCloseTo(0)
+    expect(ca[1]).toBeCloseTo(0)
+    expect(out[4][0]).toBeCloseTo(2000)   // b is 2 µm to the right of a, as measured
+    expect(out[4][1]).toBeCloseTo(0)
+  })
+  it('lays regions side by side, cells without a position after them', () => {
+    const g = geom()
+    const place = { cell_ids: ['a'], x: [0], y: [0], regions: ['f1'], scale: 1, yDown: true }
+    const s = tileShifts(g, place)
+    expect(s.has('a')).toBe(true)
+    expect(s.has('b')).toBe(true)            // b has no position: placed in the next slot
+    const out = pts(tileGeometry(g, s).positions)
+    expect(Math.min(...out.slice(0, 4).map((p) => p[0]))).toBeCloseTo(-3)   // a: its centroid (x 1) at 0
+    expect(out[4][0]).toBeGreaterThan(2)                                    // b: right of a's slot
+  })
+  it('converts units', () => {
+    expect(unitScale('µm', 'nm')).toBe(1000)
+    expect(unitScale('nm', 'micron')).toBe(0.001)
+    expect(unitScale('px', 'nm')).toBeNull()
   })
 })
