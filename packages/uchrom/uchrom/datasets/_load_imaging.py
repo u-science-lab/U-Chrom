@@ -689,7 +689,7 @@ def build_buckley2026_oe_storm(root: Path, out: Path):
     t["in_trace_table"] = t.index.isin(tab.index)
     t["omp_positive"] = tab["isOmp"].reindex(t.index).fillna(0).astype(bool).to_numpy()
     t["storm_signal"] = tab["storm_signal_zweighted"].reindex(t.index).astype(np.float32).to_numpy()
-    for g in sorted(genes, key=lambda g: genes.index(g)):
+    for g in genes:
         t[f"nascent_dist.{_gene(g)}"] = tab[g].reindex(t.index).astype(np.float32).to_numpy()
     t["in_paper_analysis"] = t["qc_pass"] & t.index.isin(by_stack.reindex(storm["TraceID"]).dropna())
     cd.uns["nascent_rna"] = {"unit": "voxel", "threshold": 13, "genes": [_gene(g) for g in genes],

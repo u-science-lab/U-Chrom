@@ -52,6 +52,7 @@ rebuilt when the loader's version changes; each checked to give what the tutoria
 | `bintu2018_4dn`, `mateo2019_orca`, `hafner2023_orca`, `murphy2024_orca` | `<name>/<name>.chromdata.zarr` | the same names (4DN FOF-CT) | every experiment of a 4DN chromatin-tracing study in one object (`uchrom.io.read_4dn_tracing`; `cells`: `set`, `condition` = the set's 4DN description, `biosample`; the companion tables as `spot_tracks` / `traces` / `cells` columns) — see *4DN chromatin-tracing studies* | — |
 | `huang2021_sox2` | `huang2021_sox2/huang2021_sox2.chromdata.zarr` | `huang2021_sox2` | Huang 2021 mESC Sox2 tracing (SnapFISH-IMPUTE tables, `uchrom.io.read_snapfish`): 1,416 cells × 2 alleles × 41 loci of 5 kb, undetected loci as NaN | tutorial `fish_imputation` |
 | `cheng2026_tonsil`, `cheng2026_bcell_lines`, `cheng2026_ramos_igh_igl`, `cheng2026_ramos_3rr` | `cheng2026_mina/<id>.chromdata.zarr` | `cheng2026_mina` (the supplement downloaded by hand) | Cheng 2026 MINA of human tonsil (211,107 cells, 1,151 loci + 447 RNAs), Ramos / TMD8 genome-wide tracing, 10-kb IGH / IGL / 3'RR tracing in RAD21-degron Ramos cells — see *`cheng2026_mina/`* | — |
+| `buckley2026_oe_development`, `buckley2026_mosn_genotypes`, `buckley2026_oe_dna`, `buckley2026_oe_pcdh_rna`, `buckley2026_oe_storm` | `buckley2026_orca/<id>.chromdata.zarr` | `buckley2026_orca` (ORCA.7z downloaded by hand) | Buckley 2026 ORCA of the Pcdh cluster (90 x 10 kb, mm10) in mouse olfactory epithelium: stages with marker RNA (Expt4), mOSNs of WT / Rad21cKO / Setdb1cKO (Expt1, 7, 8), whole OE DNA only (Expt2, 3), with nascent Pcdh RNA (Expt6), with H3K9me3 STORM (Expt5) — see *`buckley2026_orca/`* | — |
 | `rao2014_imr90_chr21` | `rao2014_imr90/rao2014_imr90_chr21.chromdata.zarr` | `rao2014_imr90_chr21` (built from GEO) | Rao 2014 IMR90 Hi-C chr21 at 5 kb (hg19, raw counts), the map linked as `bulk` | tutorials `bulk_reconstruction`, `gem_fish_reconstruction`, `hic_structures` |
 | `kim2020_scihic` | `kim2020_scihic/kim2020_scihic.chromdata.zarr` + `.scool` | `kim2020_scihic` | Kim 2020 sci-Hi-C, H1 ES + HFF: 1,931 cells with cell types, 500 kb maps per cell (linked `.scool`, key `per_cell`; the hg19 bin numbering checked) | tutorial `higashi_embedding` |
 | `tan2018_gm12878` | `tan2018_gm12878/tan2018_gm12878.chromdata.zarr` + `tan2018_gm12878_5kb.scool` (44 MB) | `tan2018_gm12878` | Tan 2018 Dip-C GM12878: the 14 cells with hickit pairs, 5 kb maps per cell (hg19, homologs summed; key `per_cell`), contacts / cis fraction per cell; the authors' Dip-C structures (20 kb particles, one trace per cell × chromosome × homolog, 3.83 M particles; the replicate runs `rep1` / `rep2` as layers, replicate RMSD per cell and per particle; store ~320 MB) | tutorial `sc_structures`; uchrom-reproducibility `supp_table3/hic_structures/pseudobulk_gm12878.py`; uchrom-reproducibility `supp_table3/sc_structures/structures_*.py` |
@@ -726,6 +727,7 @@ brain cells).
 | `payne2021_igs_embryo`, `payne2021_igs_pgp1` | 23 / 3 | `payne2021_igs/<id>.chromdata.zarr` | loaders of the same names (see *`payne2021_igs/`*); traces are sets of reads (`trace_kind` `set`), the thumbnails dots | `payne2021_igs` |
 | `beckwith2025_mitosis`, `beckwith2025_looptrace`, `beckwith2025_looptrace_fish` | 177 / 186 / 57 | `beckwith2025/<id>.chromdata.zarr` | loaders of the same names (see *`beckwith2025/`*) | `beckwith2025_mitosis`, `beckwith2025_looptrace` |
 | `cheng2026_tonsil`, `cheng2026_bcell_lines`, `cheng2026_ramos_igh_igl`, `cheng2026_ramos_3rr` | 800 / 138 / 69 / 8 | `cheng2026_mina/<id>.chromdata.zarr` | loaders of the same names (see *`cheng2026_mina/`*) | `cheng2026_mina` |
+| `buckley2026_oe_development`, `buckley2026_mosn_genotypes`, `buckley2026_oe_dna`, `buckley2026_oe_pcdh_rna`, `buckley2026_oe_storm` | 549 / 72 / 216 / 171 / 50 | `buckley2026_orca/<id>.chromdata.zarr` | loaders of the same names (see *`buckley2026_orca/`*) | `buckley2026_orca` |
 | `lando2024_mesc`, `zhou2019_rice` | 71 / 15 | `<name>/<name>.chromdata.zarr` | `build_nuc_structures.py <name>`, `derive_embeddings.py --hic per_cell` (`--leiden` for Lando) | the same names |
 
 Sizes are those of the published stores with their embedded copies (`python -m uchrom.datasets atlas`,
@@ -2493,6 +2495,91 @@ Each experiment of a set is a *core* table (spots) with optional companions keye
   (lines), 6 min (IGH / IGL, 3'RR each) on one core.
 - **Used by**: the loaders; the atlas (`cheng2026_tonsil`, `cheng2026_bcell_lines`, `cheng2026_ramos_igh_igl`,
   `cheng2026_ramos_3rr`).
+
+## `buckley2026_orca/`: Buckley 2026 ORCA of the protocadherin cluster in mouse olfactory epithelium (19.1 GB; fetch `buckley2026_orca`; load `buckley2026_oe_development`, `buckley2026_mosn_genotypes`, `buckley2026_oe_dna`, `buckley2026_oe_pcdh_rna`, `buckley2026_oe_storm`)
+
+- **Source**: Buckley A, ..., Boettiger AN, Canzio D. "Transcription from megabase-scale heterochromatin generates neural
+  barcodes", *Nature* (2026), doi:10.1038/s41586-026-11311-y.  Dryad
+  [doi:10.5061/dryad.cfxpnvxpn](https://doi.org/10.5061/dryad.cfxpnvxpn) (CC0): `ORCA.7z` (19,122,843,396 B, md5
+  `90255a31d90fbcc9da853e7839bfc4e5`; 7-Zip LZMA2, 72 GB unpacked).  Dryad's API needs a token and its download links
+  answer scripts with 403 behind a bot check, so the archive is downloaded by hand from the dataset page and put in
+  `buckley2026_orca/raw/` (the registry marks it `manual`: `fetch` names the page and checks the md5).  The loaders
+  unpack it once (`7z` / `7za` / `7zz` on the PATH, else `py7zr`) into `buckley2026_orca/ORCA/` without
+  `Data/Expt5/Other/Storm_Fits/` (52 GB) and `Cell_Segmentations/` (14 GB), which no store uses.  The Nature
+  supplement (Supplementary Information with Tables 4 and 5, and the Source Data of Fig. 1, Fig. 5 and Extended Data
+  Fig. 2: `MOESM1.pdf`, `MOESM4.xlsx`, `MOESM8.xlsx`, `MOESM10.xlsx`, md5-checked) comes from
+  `static-content.springer.com` into `buckley2026_orca/raw/supp/`; only the checks read it.  GEO GSE314063 /
+  GSE191195 (sequencing) are not used.
+- **Content**: eight ORCA experiments of the clustered Pcdh locus, chr18:36.80-38.00 Mb (mm10), 90 barcodes of 10 kb
+  (Supplementary Table 5, `packages/uchrom/uchrom/datasets/buckley2026_barcodes_mm10.tsv`; barcode 90 ends at
+  38,000,000, 9,881 bp): per field of view the Boettiger lab's ChromTracer table `Data/Expt<n>/ORCA_Fits/*_ORCA_Fits.csv`
+  (Mateo et al. 2021 *Nat Protoc*: one row per fitted barcode spot, x / y / z in nm local to the crop around the
+  fiducial, fit parameters, drift applied, the fiducial's position `locusX` / `locusY` in the field, nm), read by
+  `uchrom.io.read_orca_fits`; the authors' processed tables in `Data/Expt<n>/Other/` and their MATLAB in `Code/`.
+  Rows beyond barcode 90 (readouts 91-93 of some runs, the repeat and `T` rounds of Expt2 / Expt3, up to round
+  101) have no locus and are left out (counted in `uns["orca_fits"]`).
+- **Reading as the authors do**: the figure scripts read Expt4, 5, 6 with `TableToPolymer(file, 'bins', 90)` (one
+  trace per fiducial `fs`, barcode = `readout`) and Expt1, 2, 3, 7, 8 with `CombineFOVdataFromFolder` (barcode = `hybe`,
+  traces of at least two rows, `RemoveBadPts` with maxJump 250 nm / maxDist 2000 nm over every readout of the field,
+  only the fields with the largest readout count stacked: 84 of Expt2's 87 non-empty fields); `read_orca_fits`
+  reproduces both (`method=`).  Every trace is kept; per trace `n_detected` (the barcodes the authors' QC counts:
+  strays of `RemoveBadPts` excluded for the CombineFOVdataFromFolder experiments), `qc_pass` (the authors'
+  `getGoodIndices`: 25 <= `n_detected` <= 86), `stack_index` (the trace's 1-based index in the authors' stack, by which
+  their tables refer to traces), `in_stack`, `in_paper_analysis` (the traces of the paper's figures), `experiment`,
+  `genotype`, `fov`, `s`, `locus_x` / `locus_y` and the fiducial's fit; per spot the fit (`h`, widths, `a`, `b`,
+  `fitQuality`, drift) and `stray` (`RemoveBadPts`; flagged in every store, counted out only where the authors do).
+  `bin_tracks`: `barcode`, `pcdh_domain` (heterochromatin = barcodes 2-14 and 29-67, the authors' `hetDomain`).
+  Coordinates in nm, local to each trace's image crop.  Cell centres (Expt4, 5, 6) are the mean `locusX` / `locusY` of
+  a cell's traces (`status` inferred, frame fov).
+- **Stores**:
+  - `buckley2026_oe_development` (Expt4, Fig. 1): 165,100 traces, 9,773,740 spots, 162 fields of whole olfactory
+    epithelium; 52,221 segmented cells with a trace (`Other/cellData.csv`: marker RNA counts `rna.Icam1` / `Ascl1` /
+    `Tex15` / `Gap43` / `Omp`, `cell_type` = the soft stage call HBC / GBC / INP / iOSN / mOSN / undetermined,
+    `stage_confidence`, `in_fig1_top_k`); 75,969 traces lie in a cell.  `in_paper_analysis`: the 9,036 traces of
+    Fig. 1 (per stage the top-K cells by confidence, K = 1,574 HBC cells, traces passing QC).
+  - `buckley2026_mosn_genotypes` (Expt1 WT, Expt7 Rad21cKO, Expt8 Setdb1cKO; Fig. 5): 24,398 traces, 1,171,249 spots of
+    tdTomato-sorted mature OSNs (4,739 / 7,303 / 12,356); no cells.
+  - `buckley2026_oe_dna` (Expt2, Expt3; Extended Data Fig. 2e-g): 52,826 traces (43,858 / 8,968), 3,206,403 spots,
+    whole OE, DNA only; no cells.
+  - `buckley2026_oe_pcdh_rna` (Expt6; Figs. 3, 4): 62,536 traces, 2,577,501 spots in 92 fields; per trace
+    `nascent_dist.<gene>`, the distance to the nearest RNA punctum of 32 Pcdh isoforms (voxels; < 8 = transcribing,
+    `Other/traceTableNearestDists.xlsx`); 20,269 cells with a trace (`Other/cellData.xlsx`: `rna.Omp`,
+    `omp_positive`); `in_paper_analysis` = traces of Omp+ cells passing QC.
+  - `buckley2026_oe_storm` (Expt5; Fig. 2): 20,878 traces, 841,498 spots in 20 fields; for the 11,097 traces of
+    `Other/traceTableUnfiltered.xlsx` the cell (4,912 cells), `omp_positive` and `nascent_dist.<gene>` of 17 isoforms
+    (voxels; < 13 = transcribing on this microscope), for the 1,801 Omp+ traces of `Other/traceTableStorm.xlsx` the
+    H3K9me3 STORM signal (`storm_signal`); `in_paper_analysis` = those passing QC.
+  RNA puncta (`Other/RNA_Fits`, Expt5 / 6) are not stored as `points`: they are in the RNA images' frame and need the
+  authors' per-field drift corrections and RNA-to-DNA transforms to meet the traces, whose coordinates are local to
+  each crop; the per-trace distances above are the authors' result of that alignment.  The STORM localisations and the
+  3-D cell segmentations are not stored either.
+- **Checks** (2026-11-30, `apps/atlas/recipes/buckley2026_orca/check_paper.py`, the authors' figure code transcribed):
+  Every Source Data value the stores can give is reproduced exactly (to rounding, 1e-11 or better), value by value
+  in the authors' order: Extended Data Fig. 2g, detection per barcode of Expt3 (90 values, median 56.38 %);
+  Extended Data Fig. 2b, the Expt1 mOSN contact map (4,005 pairs, r = 1.000; contact threshold 186.2 nm, the mean
+  adjacent-barcode distance the script uses — Table 4 says 170); Extended Data Fig. 2e, the replicate maps: Expt3
+  identical (threshold 216.9 nm, Table 4 217), Expt2 within 0.002 (threshold 191.2 nm, Table 4 191); Fig. 1i (sheet
+  PanelJ_Het_Rg), heterochromatin-domain Rg per trace of the five stages (1,150 HBC / 1,387 GBC / 1,904 INP / 2,481 iOSN / 2,114 mOSN
+  traces; medians 447.7 / 394.0 / 422.1 / 378.9 / 382.9 nm), and `in_paper_analysis` is exactly that trace set;
+  Fig. 5d,e, separation score and heterochromatin Rg / total Rg per trace (6,828 / 4,437 / 10,918 and 6,834 / 4,442 /
+  10,919 values for Rad21cKO / WT / Setdb1cKO).  Supplementary Table 4: traces passing QC equal the paper's for the
+  TableToPolymer experiments — Expt4 163,506, Expt5 19,485, Expt6 54,893; mOSN traces Expt5 1,757, Expt6 16,408 — and
+  so does the median of barcodes detected per trace for Expt4 (59) and Expt6 (45), Expt5 41 (paper 42).  For the
+  CombineFOVdataFromFolder experiments the stores give the counts of the Source Data, not of Table 4: Expt1 4,442
+  (Table 4: 4,464), Expt7 6,834 (6,868), Expt8 10,919 (10,951), Expt3 8,579 (8,598; Extended Data Fig. 2e is
+  reproduced exactly with 8,579), Expt2 43,359 (43,993); median detection per barcode x 90 = 47.5 / 44.6 / 51.4 /
+  50.7 / 56.1 (Table 4: 48 / 45 / 50 / 51 / 58).  No variant of the stray rule gives Table 4's numbers (Expt1: no
+  strays 4,485, jump rule only 4,450, distance rule only 4,479), so Table 4 comes from an earlier run of the pipeline.
+  Expt2 is further short of 634 traces: its deposited `025_ORCA_Fits.csv` is empty (Table 4 counts 88 fields; a field
+  gives ~500 traces), which would also explain the 0.002 of its map; three small fields (`001`, `059`: one fiducial,
+  imaged in 24 / 50 rounds; `058`: one fiducial, 93 rounds) are left out of the authors' stack by
+  CombineFOVdataFromFolder (`in_stack` False).
+  `RemoveBadPts` flags 10.2 % of spots as strays (genotypes), 13.6 % (whole-OE DNA), 11.8 % (development), 12.3 %
+  (Pcdh RNA), 10.8 % (STORM); the last three are only flagged, as the authors keep them.
+- **Test fixture**: `packages/uchrom/tests/fixtures/orca_fits/` (rows as deposited of six Expt1 and four Expt4 traces),
+  cut by `apps/atlas/recipes/buckley2026_orca/trim_fixture.py`.
+- **Used by**: the loaders; the atlas (`buckley2026_oe_development`, `buckley2026_mosn_genotypes`, `buckley2026_oe_dna`,
+  `buckley2026_oe_pcdh_rna`, `buckley2026_oe_storm`).
 
 ## Pre-staging data (optional)
 

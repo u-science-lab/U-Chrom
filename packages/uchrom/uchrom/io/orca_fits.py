@@ -151,7 +151,7 @@ def read_orca_fits(
         counts["rows"] += len(table)
         fov = _fov_of(path, table)
         if combine:
-            data = table[table["idx"] == 1] if "idx" in table else table   # idx 2 was the second copy; none here
+            data = table[table["idx"] == 1] if "idx" in table else table   # idx 2: a second spot of the fiducial
         else:
             data = table[table["dataType"].isin(["H", "R"]) & (table["readout"] != 0)]
         counts["rows_not_barcode"] += len(table) - len(data)
