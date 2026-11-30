@@ -4,7 +4,8 @@ authors' figure code transcribed (Code/*_analysis.m of the Dryad deposit):
 * every experiment: traces passing QC (25-86 of 90 barcodes) and the median barcode detection (Table 4);
 * Expt3: detection efficiency per barcode (Extended Data Fig. 2g, Source Data MOESM10 PanelG);
 * Expt1: the mOSN contact-frequency map (Extended Data Fig. 2b, MOESM10 PanelB_ORCA): gaps of <= 3 barcodes and
-  barcode 85 interpolated, contact = closer than the mean adjacent-barcode distance of the gamma cluster;
+  barcode 85 interpolated, contact = closer than the mean adjacent-barcode distance of the gamma cluster; the same for
+  the whole-OE replicates Expt2 / Expt3 (Extended Data Fig. 2e, PanelE_rep1 / PanelE_rep2);
 * Expt4: heterochromatin-domain Rg per trace of the five stages (Fig. 1i, MOESM4 PanelJ_Het_Rg);
 * Expt1 / 7 / 8: heterochromatin / euchromatin separation and heterochromatin Rg / total Rg per trace (Fig. 5d,e,
   MOESM8 PanelD / PanelE).
@@ -167,6 +168,16 @@ def main():
             "median_detected_per_trace": float(good["n_detected"].median()),
             "median_detection_per_barcode_x90": round(float(np.median(eff) * 90), 2), "median_paper": det_paper}
         print(f"Expt{e}", res["table4"][f"Expt{e}"], flush=True)
+        if e in (2, 3):                                            # Extended Data Fig. 2e: the two replicates' maps
+            adj = [np.nanmean(np.linalg.norm(p[:, i] - p[:, i + 1], axis=1)) for i in range(54, 81)]
+            thr = float(np.nanmean(adj))
+            cf = contact_frequency(interpolate_all(p, 3, always=[54] if e == 3 else []), thr)
+            sheet = "PanelE_rep1" if e == 2 else "PanelE_rep2"
+            ref = pd.read_excel(supp / "MOESM10.xlsx", sheet_name=sheet, header=None).iloc[1:, 1:].to_numpy(float)
+            iu = np.triu_indices(90, 1)
+            res[f"ed2e_contact_map_expt{e}"] = {"threshold_nm": thr, "threshold_paper_nm": TABLE4[e][2],
+                                                **compare(cf[iu], ref[iu])}
+            print("ED2e", e, res[f"ed2e_contact_map_expt{e}"], flush=True)
         if e == 3:                                                 # Extended Data Fig. 2g
             g = pd.read_excel(supp / "MOESM10.xlsx", sheet_name="PanelG")["Detection efficiency (%)"].to_numpy()
             res["ed2g_detection_per_barcode"] = compare(eff * 100, g)
