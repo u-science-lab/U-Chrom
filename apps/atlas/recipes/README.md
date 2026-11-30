@@ -2492,7 +2492,9 @@ Each experiment of a set is a *core* table (spots) with optional companions keye
   (3,722 / 7,299 / 6,739 / 3,019), 34,245 traces, 79 % detected (no N in the paper).  Built in 2 h 35 min (tonsil), 17 min
   (lines), 6 min (IGH / IGL, 3'RR each) on one core.
 - **Used by**: the loaders; the atlas (`cheng2026_tonsil`, `cheng2026_bcell_lines`, `cheng2026_ramos_igh_igl`,
-  `cheng2026_ramos_3rr`).
+  `cheng2026_ramos_3rr`).  Test fixtures: four files cut to a few cells / traces with their MATLAB layout kept
+  (`apps/atlas/recipes/cheng2026_mina/trim_test_fixtures.py` -> `packages/uchrom/tests/fixtures/cheng2026_mina/`,
+  500 KB; read by `packages/uchrom/tests/io/test_mina_mat.py`).
 
 ## Pre-staging data (optional)
 
