@@ -148,3 +148,11 @@ def test_remove_bad_points_on_a_toy_trace():
 def test_unknown_method_is_refused():
     with pytest.raises(ValueError, match="method"):
         read_orca_fits(EXPT4, buckley2026_barcodes(), method="byHybe")
+
+
+def test_strays_flagged_for_table_to_polymer_are_still_counted():
+    plain = read_orca_fits(EXPT1, buckley2026_barcodes(), method=POLYMER)
+    flagged = read_orca_fits(EXPT1, buckley2026_barcodes(), method=POLYMER, flag_strays=True)
+    assert flagged.spot_tracks["stray"].any() and not plain.spot_tracks["stray"].any()
+    assert (flagged.traces["n_detected"] == plain.traces["n_detected"]).all()
+    assert flagged.uns["orca_fits"]["strays_flagged"] and not flagged.uns["orca_fits"]["strays_counted_out"]

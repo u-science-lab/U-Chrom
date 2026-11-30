@@ -32,9 +32,12 @@ STORES = {4: "buckley2026_oe_development", 5: "buckley2026_oe_storm", 6: "buckle
 
 
 def polymers(cd, traces: pd.DataFrame) -> np.ndarray:
-    """traces x 90 x 3 in the order of ``traces`` (the authors' stack order), strays NaN (``polymerFilt``)."""
+    """traces x 90 x 3 in the order of ``traces`` (the authors' stack order); strays NaN for the experiments read with
+    CombineFOVdataFromFolder (its ``polymerFilt``)."""
     pos = pd.Index(traces.index).get_indexer(cd.spots["trace_id"].astype(str))
-    ok = (pos >= 0) & ~cd.spot_tracks["stray"].to_numpy(bool)
+    counted_out = traces["experiment"].isin(["Expt1", "Expt2", "Expt3", "Expt7", "Expt8"]).to_numpy()
+    stray = cd.spot_tracks["stray"].to_numpy(bool) & np.r_[counted_out, False][pos]
+    ok = (pos >= 0) & ~stray
     out = np.full((len(traces), len(cd.bins), 3), np.nan)
     out[pos[ok], cd.spots["bin_id"].to_numpy()[ok]] = np.asarray(cd.coords)[ok]
     return out

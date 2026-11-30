@@ -19,8 +19,9 @@ The lab's MATLAB turns the tables into a stack of polymers (barcodes x 3 x trace
   points whose distance to both neighbours exceeds ``maxJump``, or whose median distance to the other points of the
   trace exceeds ``maxDist``, are strays; only the FOVs with the largest barcode count are stacked.
 
-Strays are kept as spots and flagged (``spot_tracks["stray"]``).  A trace's ``n_detected`` is what the lab's QC
-counts (barcodes among the loci with a position, strays excluded); ``qc_pass`` applies a detection window (the
+Strays are kept as spots and flagged (``spot_tracks["stray"]``; ``flag_strays=True`` flags them for
+``"TableToPolymer"`` too, which does not remove them).  A trace's ``n_detected`` is what the lab's QC counts (barcodes
+among the loci with a position, strays excluded by ``"CombineFOVdataFromFolder"`` only); ``qc_pass`` applies a detection window (the
 Buckley et al. 2026 scripts keep 25 <= ``n_detected`` <= 86 of 90).  ``stack_index`` is the trace's 1-based position
 in the lab's stack (files in the order given), by which the lab's processed tables refer to traces.
 """
@@ -87,6 +88,7 @@ def read_orca_fits(
     max_jump: float = 250.0,
     max_dist: float = 2000.0,
     qc_detected: Optional[Tuple[int, int]] = (25, 86),
+    flag_strays: Optional[bool] = None,
     trace_prefix: str = "",
     fit_columns: Sequence[str] = ORCA_FIT_COLUMNS,
     genome_assembly: Optional[str] = None,
@@ -108,6 +110,10 @@ def read_orca_fits(
         traces exist, strays.
     max_jump, max_dist : float
         ``RemoveBadPts`` thresholds (nm) of ``"CombineFOVdataFromFolder"``.
+    flag_strays : bool, optional
+        Flag ``RemoveBadPts`` strays in ``spot_tracks["stray"]`` (default: for ``"CombineFOVdataFromFolder"``,
+        which also leaves them out of ``n_detected``; for ``"TableToPolymer"`` they are flagged only, over the
+        loci).
     qc_detected : (min, max) or None
         ``traces["qc_pass"]``: ``min <= n_detected <= max`` (and, for ``"CombineFOVdataFromFolder"``, the FOV is in
         the stack).
@@ -175,7 +181,8 @@ def read_orca_fits(
         keep &= last
         poly = np.full((len(trace_s), width, 3), np.nan)
         poly[ti[keep], bc[keep] - 1] = xyz[keep]
-        stray = remove_bad_points(poly, max_jump, max_dist) if combine else np.zeros(poly.shape[:2], bool)
+        flag = combine if flag_strays is None else flag_strays
+        stray = remove_bad_points(poly, max_jump, max_dist) if flag else np.zeros(poly.shape[:2], bool)
         on_locus = keep & (bc <= n_loci)
         rows = np.flatnonzero(on_locus)
         spot = pd.DataFrame({"t": ti[rows], "bin_id": bc[rows] - 1})
@@ -184,7 +191,7 @@ def read_orca_fits(
             if c in data:
                 spot[c] = data[c].to_numpy(np.float32)[rows]
         spot[["x", "y", "z"]] = xyz[rows]
-        detected = np.isfinite(poly[:, :n_loci, 0]) & ~stray[:, :n_loci]
+        detected = np.isfinite(poly[:, :n_loci, 0]) & ~(stray[:, :n_loci] if combine else False)
         first = data.groupby("s", sort=True).head(1).set_index("s")
         tr = pd.DataFrame({"fov": fov, "s": trace_s, "n_detected": detected.sum(1)})
         for c, name in _TRACE_COLUMNS.items():
@@ -214,7 +221,9 @@ def read_orca_fits(
     track_cols = ["stray"] + [c for c in fit_columns if c in spots]
     counts.update({"method": method, "fovs_in_stack": int(sum(stacked[i] for i, w in enumerate(n_reads) if w)),
                    "barcodes_per_fov": sorted(set(int(w) for w in n_reads if w))})
-    if combine:
+    counts["strays_flagged"] = bool(combine if flag_strays is None else flag_strays)
+    counts["strays_counted_out"] = combine
+    if counts["strays_flagged"]:
         counts.update({"max_jump_nm": max_jump, "max_dist_nm": max_dist})
     if qc_detected is not None:
         counts["qc_detected"] = [int(lo), int(hi)]

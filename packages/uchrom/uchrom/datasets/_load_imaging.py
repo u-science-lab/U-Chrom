@@ -485,7 +485,8 @@ def _buckley2026_expt(data: Path, expt: int):
     from uchrom.io import read_orca_fits
 
     cd = read_orca_fits(buckley2026_fits(data, expt), buckley2026_barcodes(), method=BUCKLEY2026_METHOD[expt],
-                        qc_detected=BUCKLEY2026_QC, trace_prefix=f"e{expt}_", genome_assembly="mm10")
+                        qc_detected=BUCKLEY2026_QC, flag_strays=True, trace_prefix=f"e{expt}_",
+                        genome_assembly="mm10")
     cd.traces.insert(0, "experiment", f"Expt{expt}")
     cd.traces.insert(1, "genotype", BUCKLEY2026_GENOTYPE[expt])
     cd.uns["orca_fits"] = {f"Expt{expt}": cd.uns["orca_fits"]}
@@ -515,8 +516,10 @@ def _buckley2026_finish(cd, experiments, what: str):
         "genome_assembly": "mm10", "xyz_unit": "nm",
         "coordinates": "nm, drift-corrected, local to each trace's image crop (the fiducial at locus_x / locus_y of "
                        "its field of view); traces of different crops overlap",
-        "qc": "qc_pass = 25 <= n_detected <= 86 of the 90 barcodes, the authors' getGoodIndices (strays of "
-              "RemoveBadPts excluded for the CombineFOVdataFromFolder experiments)",
+        "qc": "qc_pass = 25 <= n_detected <= 86 of the 90 barcodes, the authors' getGoodIndices; spot_tracks stray = "
+              "RemoveBadPts (maxJump 250 nm, maxDist 2000 nm), left out of n_detected for the experiments the authors "
+              "read with CombineFOVdataFromFolder (Expt1, 2, 3, 7, 8), only flagged for the TableToPolymer ones "
+              "(Expt4, 5, 6)",
         "source": f"{_BUCKLEY2026}: ORCA.7z, Data/{'+'.join(f'Expt{e}' for e in experiments)}; {what}"})
     return cd
 
@@ -649,7 +652,7 @@ def build_buckley2026_oe_pcdh_rna(root: Path, out: Path):
     cd = _buckley2026_attach_cells(cd, trace_cell, out_cells)
     fov = cd.traces.groupby("cell_id", observed=True)["fov"].agg(lambda s: int(s.iloc[0]))
     cd.cells.insert(0, "fov", fov.reindex(cd.cells.index).to_numpy())
-    cd.traces["omp_positive"] = cd.cells["omp_positive"].reindex(cd.traces["cell_id"]).fillna(False).to_numpy(bool)
+    cd.traces["omp_positive"] = cd.cells["omp_positive"].reindex(cd.traces["cell_id"]).eq(True).to_numpy()
     cd.traces["in_paper_analysis"] = cd.traces["qc_pass"] & cd.traces["omp_positive"]
     _buckley2026_cell_positions(cd, "Expt6")
     return cd
