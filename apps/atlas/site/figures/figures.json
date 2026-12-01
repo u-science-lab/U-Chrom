@@ -1922,5 +1922,60 @@
   "resolution": 100000,
   "fill": 1.0,
   "map": "liu2023_brain.map.webp"
+ },
+ "buckley2026_oe_development": {
+  "section": "1",
+  "color_by": "genomic position",
+  "layout": "structure",
+  "layout_key": "e4_f148_s25",
+  "caption": "One Pcdh allele of a mature olfactory neuron, 10-kb barcodes",
+  "n": 72,
+  "categories": 1,
+  "grid": false,
+  "space": "buckley2026_oe_development.space.webp"
+ },
+ "buckley2026_mosn_genotypes": {
+  "section": null,
+  "color_by": "genomic position",
+  "layout": "structure",
+  "layout_key": "e1_f58_s631",
+  "caption": "One Pcdh allele of a wild-type mature olfactory neuron",
+  "n": 56,
+  "categories": 1,
+  "grid": false,
+  "space": "buckley2026_mosn_genotypes.space.webp"
+ },
+ "buckley2026_oe_dna": {
+  "section": null,
+  "color_by": "genomic position",
+  "layout": "structure",
+  "layout_key": "e2_f29_s435",
+  "caption": "One Pcdh allele, whole olfactory epithelium",
+  "n": 72,
+  "categories": 1,
+  "grid": false,
+  "space": "buckley2026_oe_dna.space.webp"
+ },
+ "buckley2026_oe_pcdh_rna": {
+  "section": "1",
+  "color_by": "genomic position",
+  "layout": "structure",
+  "layout_key": "e6_f68_s183",
+  "caption": "One Pcdh allele of an Omp+ neuron",
+  "n": 65,
+  "categories": 1,
+  "grid": false,
+  "space": "buckley2026_oe_pcdh_rna.space.webp"
+ },
+ "buckley2026_oe_storm": {
+  "section": "10",
+  "color_by": "genomic position",
+  "layout": "structure",
+  "layout_key": "e5_f17_s77",
+  "caption": "One Pcdh allele of an Omp+ neuron",
+  "n": 63,
+  "categories": 1,
+  "grid": false,
+  "space": "buckley2026_oe_storm.space.webp"
  }
 }

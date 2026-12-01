@@ -4,8 +4,10 @@ Paths are relative to the data directory (:func:`uchrom.datasets.data_dir`).  An
 ``filename`` + ``url`` (one file) or ``files``: ``(relative path, url)`` pairs (or a function returning
 them); optional ``md5`` (relative path -> md5), ``extract`` ((destination, archive URL, member suffix):
 one member streamed out of a .tar.gz), ``extract_many`` ((destination dir, archive URL, member regex)),
-``parallel`` (concurrent downloads), ``size_mb``, ``description``, ``default`` (an input of the tutorials:
-fetched by ``python -m uchrom.datasets fetch --default``; False unless set), ``fig3`` (an input of the paper's
+``parallel`` (concurrent downloads), ``manual`` (relative path -> note: a file its source refuses to scripts,
+downloaded by hand from its URL, the dataset page, and put at the path; ``fetch`` then checks it instead of
+downloading), ``size_mb``, ``description``, ``default`` (an input of the tutorials: fetched by
+``python -m uchrom.datasets fetch --default``; False unless set), ``fig3`` (an input of the paper's
 Fig. 3), ``build`` (made by a function of ``_builders`` instead of downloaded).
 """
 
@@ -28,6 +30,7 @@ _SU2020 = "https://zenodo.org/records/3928890/files"
 _STEVENS = [(n, f"GSM{2219496 + n}") for n in range(1, 9)]
 
 _GEO_SAMPLE = "https://ftp.ncbi.nlm.nih.gov/geo/samples"
+_BUCKLEY2026_ESM = "https://static-content.springer.com/esm/art%3A10.1038%2Fs41586-026-11311-y/MediaObjects"
 
 
 def _gsm(name: str) -> str:
@@ -375,6 +378,29 @@ DATASETS = {
         "description": "Cheng 2026 MINA / DNA-MERFISH of human tonsil and B-cell lymphoma lines, 10-kb IGH / IGL / 3'RR "
                        "tracing in RAD21-degron Ramos cells (Zenodo 19959235 imaging data; the Science supplement "
                        "Data S1-S7, downloaded by hand)",
+    },
+    # Buckley et al. 2026 (Nature, doi:10.1038/s41586-026-11311-y): ORCA of the clustered protocadherin locus in mouse
+    # olfactory epithelium.  Dryad doi:10.5061/dryad.cfxpnvxpn (CC0): ORCA.7z, the per-FOV ChromTracer tables of eight
+    # experiments, the authors' processed tables and code.  Dryad's API needs a token and its download links answer
+    # scripts with 403 behind a bot check, so ORCA.7z is downloaded by hand (``manual``).  The Nature supplement
+    # (Supplementary Information with Tables 4 and 5; Source Data of Figs. 1, 5 and Extended Data Fig. 2, the papers'
+    # numbers the atlas stores are checked against) comes from the publisher's static server.
+    "buckley2026_orca": {
+        "files": [(f"buckley2026_orca/raw/supp/{name}", f"{_BUCKLEY2026_ESM}/41586_2026_11311_{name.split('.')[0]}_ESM."
+                   f"{name.split('.')[1]}") for name in ("MOESM1.pdf", "MOESM4.xlsx", "MOESM8.xlsx", "MOESM10.xlsx")]
+                 + [("buckley2026_orca/raw/ORCA.7z", "https://datadryad.org/dataset/doi:10.5061/dryad.cfxpnvxpn")],
+        "md5": {"buckley2026_orca/raw/ORCA.7z": "90255a31d90fbcc9da853e7839bfc4e5",
+                "buckley2026_orca/raw/supp/MOESM1.pdf": "109090b691ecabfae582302bb1c29293",
+                "buckley2026_orca/raw/supp/MOESM4.xlsx": "2b02e2354fa55b1d648ddecde87c4932",
+                "buckley2026_orca/raw/supp/MOESM8.xlsx": "76393da86e3abb085c1ffaf57d8940a2",
+                "buckley2026_orca/raw/supp/MOESM10.xlsx": "b834355f0b95dd7158727c6de6f28b6b"},
+        "manual": {"buckley2026_orca/raw/ORCA.7z": "Dryad's 'Download dataset' or the ORCA.7z file link; 19,122,843,396 "
+                                                  "bytes"},
+        "size_mb": 19126,
+        "default": False,
+        "description": "Buckley 2026 ORCA of the Pcdh cluster in mouse olfactory epithelium, eight experiments (Dryad "
+                       "ORCA.7z, downloaded by hand; the Nature Supplementary Information and Source Data of Figs. 1, 5, "
+                       "Extended Data Fig. 2)",
     },
     "bintu_imr90": {
         "filename": "IMR90_chr21-18-20Mb.csv",
