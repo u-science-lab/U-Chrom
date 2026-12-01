@@ -30,10 +30,26 @@ describe('findSegment', () => {
 describe('tube sizing', () => {
   const h = { ...sampleHeader(), n_points: 5, n_segments: 2 }
   it('auto radius is 0.35 × the median bond length', () => {
-    // bonds of length 1, 2, 4 → median 2 → radius 0.7, independent of bbox size
-    const positions = Float32Array.from([0, 0, 0, 1, 0, 0, 3, 0, 0, 100, 0, 0, 100, 4, 0])
-    const offsets = Uint32Array.from([0, 3, 5])
-    expect(autoTubeRadius({ positions, offsets, header: h })).toBeCloseTo(0.7)
+    // two long straight segments (bonds 1, 2, 4 repeated): median bond 2 → radius 0.7,
+    // independent of where the segments sit; their size keeps the cap out of the way
+    const pts: number[] = []
+    const offsets = [0]
+    for (const y0 of [0, 1000]) {
+      let x = 0
+      for (let i = 0; i < 30; i++) {
+        pts.push(x, y0, 0)
+        x += [1, 2, 4][i % 3]
+      }
+      offsets.push(pts.length / 3)
+    }
+    const r = autoTubeRadius({ positions: Float32Array.from(pts), offsets: Uint32Array.from(offsets), header: h })
+    expect(r).toBeCloseTo(0.7)
+  })
+  it('caps the radius of a short, compact trace by its size', () => {
+    // eight unit bonds folded into a 1×1×1 cube: 0.35 × 1 would be fat; 3% of √3 instead
+    const cube = [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 1, 1, 1, 1, 1, 1, 0, 1, 0, 0, 1, 0, 0, 0]
+    const r = autoTubeRadius({ positions: Float32Array.from(cube), offsets: Uint32Array.from([0, 9]), header: h })
+    expect(r).toBeCloseTo(0.03 * Math.sqrt(3))
   })
   it('falls back to 0.3% of the bbox diagonal without bonds', () => {
     expect(bboxDiagonal(h.bbox)).toBeCloseTo(5)

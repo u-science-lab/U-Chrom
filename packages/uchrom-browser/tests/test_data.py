@@ -227,6 +227,28 @@ def test_traces_in_crops_of_their_own_count_as_overlapping():
     assert ds.cells_overlap() is True
 
 
+
+@pytest.mark.parametrize("cells", [True, False])
+def test_offset_crops_count_as_overlapping_also_without_cells(cells):
+    # ORCA-like crops whose centres move by a good part of a trace's width (more than its radius), z over the
+    # stack; with cell ids, or traces only (no cell_id column)
+    cd = _cells(0.0, n=60)
+    xyz = np.asarray(cd.coords).copy()
+    ids = cd.spots["cell_id"].astype(str).to_numpy()
+    rng = np.random.default_rng(1)
+    width = np.median([np.ptp(xyz[ids == c, :2], axis=0).max() for c in set(ids)])
+    for k, c in enumerate(sorted(set(ids))):
+        xyz[ids == c, :2] += rng.uniform(-0.3, 0.3, 2) * width
+        xyz[ids == c, 2] += 10.0 * k
+    spots = cd.spots_with_loci()[["chrom", "start", "end", "trace_id"] + (["cell_id"] if cells else [])]
+    ds = DatasetStore().add(ChromData(xyz, spots), name="crops")
+    assert ds.cells_overlap() is True
+    # placed far apart in x-y, they do not
+    far = xyz.copy()
+    for k, c in enumerate(sorted(set(ids))):
+        far[ids == c, 0] += 50 * width * k
+    assert DatasetStore().add(ChromData(far, spots), name="placed").cells_overlap() is False
+
 def test_stats_window_and_per_cell_median(tmp_path, monkeypatch):
     """Windowed stats filter by [start, end), drop 1-spot window fragments in Rg,
     report per_cell_median, and forward windows through _stats_sample."""
