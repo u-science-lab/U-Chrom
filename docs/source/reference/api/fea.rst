@@ -64,6 +64,16 @@ chromosome; and a copy-number profile, each chromosome's share of the contact le
 .. automodule:: uchrom.fea.contact_stats
    :members:
 
+Contact decay P(s) of a contact map
+-----------------------------------
+
+The contact probability per genomic separation of a linked or embedded map (per-cell maps summed over chosen
+cells), over all chromosomes, one chromosome or a window ``[start, end)``, and its power-law slope — the numbers of
+the web browser's Stats pane.
+
+.. automodule:: uchrom.fea.contact_decay
+   :members:
+
 Proximity by genomic separation
 -------------------------------
 

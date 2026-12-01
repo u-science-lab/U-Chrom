@@ -29,6 +29,7 @@ sources (`uchrom.datasets.fetch`, cached in `$UCHROM_DATA`, else `~/.cache/uchro
 | | `chromdata_stores.ipynb` | the `.chromdata.zarr` store: backed and remote reads, streaming, linked and embedded modalities |
 | Per-locus features | `features.ipynb` | distance maps, variance features, peaks, interval projections |
 | Visualisation | `plotting_and_browser.ipynb` | `uchrom.pl` plots; the web browser from Python |
+| | `contact_decay_rg.ipynb` | contact decay P(s) (Kim 2020 sci-Hi-C) and per-cell Rg (Cheng 2026 IGH tracing) in a genomic window, by group; the browser's Stats pane from Python and `uchrom-web` |
 
 `takei2025_auto_discovery.ipynb` and `takei2025_iterative_auto_discovery.ipynb` (agents exploring a
 dataset, `uchrom-discovery`) are kept here but left out of the documentation for now.

@@ -463,7 +463,8 @@ def _rg_of_table(df: pd.DataFrame) -> pd.Series:
 
 
 def radius_of_gyration(data, chrom=None, *, trace_ids: Optional[Iterable] = None,
-                       cells: Optional[Iterable] = None) -> pd.Series:
+                       cells: Optional[Iterable] = None, start: Optional[int] = None,
+                       end: Optional[int] = None) -> pd.Series:
     """Per-trace radius of gyration.
 
     ``Rg = sqrt(mean over spots of ||r - centroid||²)`` over every spot of the trace (a locus detected
@@ -480,22 +481,39 @@ def radius_of_gyration(data, chrom=None, *, trace_ids: Optional[Iterable] = None
         Only the traces of this chromosome (default: all).
     trace_ids, cells : optional
         Use only these traces / cells.
+    start, end : int, optional
+        A genomic window ``[start, end)`` of ``chrom`` (bp): only the spots whose locus overlaps it (the
+        web browser's ``locus window`` scope); a trace with fewer than 2 such spots gets NaN.
 
     Returns
     -------
     Series
         ``rg`` per trace, indexed by ``trace_id`` (sorted), in the unit of the coordinates.
     """
+    if (start is not None or end is not None) and chrom is None:
+        raise ValueError("start / end need one chromosome (chrom=)")
+    if start is not None and end is not None and int(end) <= int(start):
+        raise ValueError("end must be greater than start")
     if not _is_chromdata(data):
         df = _filter_table(data, trace_ids, cells)
         if chrom is not None:
             df = df[df["chrom"].astype(str) == str(chrom)]
+        if start is not None:
+            df = df[df["end"] > int(start)]
+        if end is not None:
+            df = df[df["start"] < int(end)]
         return _rg_of_table(df)
     cd = _select(data, trace_ids, cells)
     if chrom is not None:
         cd = cd.get_chrom(str(chrom), columns="coords")
     xyz = np.asarray(cd.coords, dtype=np.float64)
     ok = np.isfinite(xyz).all(axis=1)
+    if start is not None or end is not None:
+        loci = cd.bins.loc[cd.spots["bin_id"].to_numpy()]
+        if start is not None:
+            ok &= loci["end"].to_numpy() > int(start)
+        if end is not None:
+            ok &= loci["start"].to_numpy() < int(end)
     df = pd.DataFrame(xyz[ok], columns=["x", "y", "z"])
     df["trace_id"] = cd.spots["trace_id"].iloc[np.flatnonzero(ok)].reset_index(drop=True)
     return _rg_of_table(df)
