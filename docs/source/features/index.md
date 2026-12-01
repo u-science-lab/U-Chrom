@@ -8,7 +8,8 @@ is recorded in `cd.uns["feature_registry"]`.
 
 | Feature | API |
 |---------|-----|
-| distance maps (exact, streaming), mean distances, contact frequency, radius of gyration | `distance_map`, `DistanceMap`, `mean_distance_matrix`, `contact_frequency`, `radius_of_gyration` |
+| distance maps (exact, streaming), mean distances, contact frequency, radius of gyration (also in a genomic window) | `distance_map`, `DistanceMap`, `mean_distance_matrix`, `contact_frequency`, `radius_of_gyration` |
+| contact decay P(s) of a linked or embedded map and its power-law slope (cells, chromosome, window `[start, end)`) | `contact_ps`, `log_bin_ps` ([tutorial](../tutorials/contact_decay_rg)) |
 | axis-wise variance (the callers' statistic) | `axis_variance_cube`, `axis_weight`, `filter_normalize` |
 | signals over intervals; intervals onto bins | `aggregate_tracks_by_interval`, `project_interval_features_to_bins` |
 | peaks of a signal (MACS-style) | `call_peaks_from_track`, `call_macs_bdgpeaks_from_signal`, `add_peak_features` |

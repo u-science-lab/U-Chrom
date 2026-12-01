@@ -1,9 +1,10 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { TrackballControls } from 'three/examples/jsm/controls/TrackballControls.js'
 import { buildLayerObject, pointIndexOfHit, type BuiltLayer } from '../render/objects'
 import { splitForView } from '../render/bonds'
-import { explodeGeometry, explodeOffsets, tileGeometry, tileShifts } from '../render/explode'
+import { explodeGeometry, explodeOffsets, tileGeometry, tileShifts, unitScale, type CellPlaces } from '../render/explode'
+import { fetchSpatial } from '../api'
 import { displayParts, subsetGeometry, thinGeometry, type FocusSet } from '../render/partition'
 import { buildPointMarkers, splitPoints, type BuiltPoints } from '../render/points'
 import { raycastChunks } from '../render/raypick'
@@ -21,6 +22,7 @@ import { palette } from '../theme'
 import { effectiveStyle, layerShownIn } from '../workspace'
 import { useTheme } from '../useTheme'
 import { PickLabel } from './PickLabel'
+import { resolveSpatial } from './SpatialView'
 
 type Role = 'main' | 'context'
 
@@ -34,7 +36,7 @@ interface Part {
 
 interface Entry {
   /** inputs the parts were built from; rebuilt when any changes */
-  key: { geometry: Geometry; style: string; focus: FocusSet; hidden: string; ctx: number; overview: ColorMode; nCells: number; values: FieldColors | null; maxBond: 'auto' | number | null; theme: string; trace: string | null; explode: number; root: Geometry | null; tile: Geometry | null }
+  key: { geometry: Geometry; style: string; focus: FocusSet; hidden: string; ctx: number; overview: ColorMode; nCells: number; values: FieldColors | null; maxBond: 'auto' | number | null; theme: string; trace: string | null; explode: number; root: Geometry | null; tile: Geometry | null; place: CellPlaces | null }
   parts: Part[]
   /** the layer's geometry as drawn: long bonds cut, chromosomes separated (all cells and chromosomes) */
   placed: Geometry
@@ -258,6 +260,42 @@ export function Viewport({ paneId = 'P1', resetKey = 0, scope: spec }: { paneId?
   // cells that share one frame (DatasetSummary.cells_overlap) are laid side by side while none is in focus
   const overlap = useStore((s) => !!s.datasets.find((x) => x.id === s.activeDatasetId)?.cells_overlap)
   const tile = overlap && focus === null
+  // …at their measured positions (fields of view side by side) when the dataset has cell positions in a unit the
+  // coordinates convert to; else on a plain grid
+  const placeInfo = useStore((s) => {
+    const d = s.datasets.find((x) => x.id === s.activeDatasetId)
+    if (!d?.cells_overlap) return null
+    const sp = (d.spatial ?? []).find((x) => !x.in_coords_frame && unitScale(x.unit, d.xyz_unit) !== null)
+    return sp ? `${d.id}\u0000${sp.key}\u0000${unitScale(sp.unit, d.xyz_unit)}\u0000${sp.y_axis}` : null
+  })
+  const [place, setPlace] = useState<CellPlaces | null>(null)
+  useEffect(() => {
+    setPlace(null)
+    if (!placeInfo) return
+    const [id, key, scale, yAxis] = placeInfo.split('\u0000')
+    let live = true
+    fetchSpatial(id, key, null)
+      .then((p) => { if (live) setPlace({ cell_ids: p.cell_ids, x: p.x, y: p.y, regions: p.regions, scale: +scale, yDown: yAxis === 'down' }) })
+      .catch(() => {})
+    return () => { live = false }
+  }, [placeInfo])
+  // with a Spatial view open on the same position set, only its field of view, laid out as it shows it
+  const spatialPane = useStore((s) => s.workspace.panes.find((p) => p.type === 'spatial') ?? null)
+  const spatialList = useStore((s) => s.datasets.find((x) => x.id === s.activeDatasetId)?.spatial)
+  const regionPlace = useMemo<CellPlaces | null>(() => {
+    if (!place || !spatialPane || !spatialList || !placeInfo || !place.regions) return null
+    const { info, region } = resolveSpatial(spatialList, spatialPane)
+    if (!info || !region || info.key !== placeInfo.split('\u0000')[1]) return null
+    const keep = place.regions.map((r) => r === region.name)
+    const pick = <T,>(a: T[]) => a.filter((_, i) => keep[i])
+    return { ...place, cell_ids: pick(place.cell_ids), x: pick(place.x), y: pick(place.y), regions: pick(place.regions), only: true }
+  }, [place, spatialPane, spatialList, placeInfo])
+  useEffect(() => {
+    const cells = tile && regionPlace ? regionPlace.cell_ids : []
+    useStore.setState({ placedCells: cells })
+    return () => useStore.setState({ placedCells: [] })
+  }, [tile, regionPlace])
+  const layout = tile ? (regionPlace ?? place) : null
   const noCoords = useStore((s) => {
     const d = s.datasets.find((x) => x.id === s.activeDatasetId)
     return !!d && (d.has_coords === false || d.n_spots === 0)
@@ -502,6 +540,7 @@ export function Viewport({ paneId = 'P1', resetKey = 0, scope: spec }: { paneId?
         // separation directions come from the dataset's whole geometry (a subset moves with it)
         root: paneExplode > 0 ? rootGeometry(layers, l) : null,
         tile: tile ? rootGeometry(layers, l) : null,
+        place: layout,
       }
       const prev = t.entries.get(l.id)
       if (
@@ -519,7 +558,8 @@ export function Viewport({ paneId = 'P1', resetKey = 0, scope: spec }: { paneId?
         prev.key.trace === key.trace &&
         prev.key.explode === key.explode &&
         prev.key.root === key.root &&
-        prev.key.tile === key.tile
+        prev.key.tile === key.tile &&
+        prev.key.place === key.place
       ) {
         for (const p of prev.parts) if (p.built.warning) warnings.push(`${l.name}: ${p.built.warning}`)
         continue
@@ -529,7 +569,9 @@ export function Viewport({ paneId = 'P1', resetKey = 0, scope: spec }: { paneId?
       // cut over-long bonds (unassigned spots, duplicate loci) before drawing
       const cut = splitForView(l.geometry!, view.maxBond).geometry
       const exploded = key.root ? explodeGeometry(cut, explodeOffsets(key.root), paneExplode) : cut
-      const placed = key.tile ? tileGeometry(exploded, tileShifts(key.tile)) : exploded
+      const tiled = key.tile ? tileGeometry(exploded, tileShifts(key.tile, key.place)) : exploded
+      const only = key.place?.only ? new Set(key.place.cell_ids) : null
+      const placed = only ? subsetGeometry(tiled, (s) => only.has(s.cell_id ?? s.trace_id)) : tiled
       const base = paneTrace ? subsetGeometry(placed, (s) => s.trace_id === paneTrace) : placed
       const { main, context } = displayParts(base, hidden, focus)
       // a subset layer (a region / traces) is a highlight: its own style everywhere, and no
@@ -610,7 +652,7 @@ export function Viewport({ paneId = 'P1', resetKey = 0, scope: spec }: { paneId?
     const pick = useStore.getState().pick
     if (pick && !isPointPick(pick) && !keep.has(pick.layerId)) setPick(null)
     t.dirty = true
-  }, [layers, activeDatasetId, view, cells, fieldColors, setPick, setStatus, focus, ctxOpacity, fixed, pal, paneStyles, paneTrace, paneHidden, paneExplode, tile])
+  }, [layers, activeDatasetId, view, cells, fieldColors, setPick, setStatus, focus, ctxOpacity, fixed, pal, paneStyles, paneTrace, paneHidden, paneExplode, tile, layout])
 
   // Point sets (e.g. RNA spots): focused cell's points full, others faint.
   useEffect(() => {

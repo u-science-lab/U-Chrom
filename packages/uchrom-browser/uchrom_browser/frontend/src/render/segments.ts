@@ -38,8 +38,11 @@ export function bboxDiagonal(bbox: GeometryHeader['bbox']): number {
 /**
  * Default tube radius: 0.35 × the median distance between consecutive
  * spots, so tubes look the same whether one trace or a whole field of view
- * (hundreds of µm across) is loaded.  Falls back to 0.3% of the bbox
- * diagonal when there are no bonds (only single-spot segments).
+ * (hundreds of µm across) is loaded — but at most 3% of the median size
+ * (bounding-box diagonal) of one segment, so a short, compact trace (a dozen
+ * spots folded into a ball) is not drawn as a few fat stubs.  Falls back to
+ * 0.3% of the bbox diagonal when there are no bonds (only single-spot
+ * segments).
  */
 export function autoTubeRadius(geom: Pick<Geometry, 'positions' | 'offsets' | 'header'>): number {
   const { positions: p, offsets } = geom
@@ -53,8 +56,35 @@ export function autoTubeRadius(geom: Pick<Geometry, 'positions' | 'offsets' | 'h
     }
   }
   const positive = bonds.filter((d) => d > 0).sort((x, y) => x - y)
-  if (positive.length) return positive[Math.floor(positive.length / 2)] * 0.35
+  if (positive.length) {
+    const byBond = positive[Math.floor(positive.length / 2)] * 0.35
+    const size = medianSegmentSize(p, offsets)
+    return size > 0 ? Math.min(byBond, size * 0.03) : byBond
+  }
   return Math.max(bboxDiagonal(geom.header.bbox) * 0.003, 1e-6)
+}
+
+/** Median bounding-box diagonal of the segments of 4+ spots (≤ ~2000 of them sampled). */
+function medianSegmentSize(p: ArrayLike<number>, offsets: ArrayLike<number>): number {
+  const n = offsets.length - 1
+  const step = Math.max(1, Math.floor(n / 2000))
+  const sizes: number[] = []
+  for (let s = 0; s < n; s += step) {
+    if (offsets[s + 1] - offsets[s] < 4) continue
+    const lo = [Infinity, Infinity, Infinity]
+    const hi = [-Infinity, -Infinity, -Infinity]
+    for (let i = offsets[s]; i < offsets[s + 1]; i++) {
+      for (let k = 0; k < 3; k++) {
+        const v = p[3 * i + k]
+        if (v < lo[k]) lo[k] = v
+        if (v > hi[k]) hi[k] = v
+      }
+    }
+    sizes.push(Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]))
+  }
+  if (!sizes.length) return 0
+  sizes.sort((x, y) => x - y)
+  return sizes[Math.floor(sizes.length / 2)]
 }
 
 /** Tube rendering limits: beyond these we fall back to lines. */

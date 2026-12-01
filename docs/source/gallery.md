@@ -88,4 +88,8 @@ a card to open the tutorial; the chapters ({doc}`tracing <tracing/index>`, {doc}
 - tutorial: plotting_and_browser
   text: Plots with `uchrom.pl` and the web browser from Python
   image: 4
+- tutorial: contact_decay_rg
+  text: Contact decay P(s) of single-cell Hi-C and per-cell Rg of tracing in a genomic window; the browser's Stats pane and `uchrom-web`
+  image: 3
+  crop: [0.19, 0.08, 0.83, 0.98]
 ```

@@ -11,7 +11,7 @@
                                                                               // open: {study id: true} = unfolded
   var PAGE = 10;         // datasets per page, about: a study is never split; a page takes the next study while it holds
                          // fewer than PAGE datasets and stays under 1.5 PAGE (a big study does not leave a page to itself)
-  var FOLD = 4;          // a study that would hide 2+ datasets shows its first FOLD until unfolded; pages count the folded size
+  var FOLD = 4;          // a study of more than FOLD datasets shows its first FOLD until unfolded; pages count the folded size
 
   // what the catalog's modality names are called on the page, and their colour (the U-Chrom logo palette)
   var MODS = {
@@ -88,7 +88,7 @@
 
   function card(d) {
     var href = openUrl(d);
-    var facts = [fmtN(d.n_cells) + ' ' + unit(d)];
+    var facts = [d.n_cells ? fmtN(d.n_cells) + ' ' + unit(d) : fmtN(d.n_spots) + ' spots'];   // traces without cells: spots
     if (d.sections && d.sections.length > 1) facts.push(d.sections.length + ' sections');
     if (d.contact_maps) facts.push(d.contact_maps + (d.contact_maps === 1 ? ' contact map' : ' contact maps'));
     var fig = figure(d, false);
@@ -118,7 +118,7 @@
     return el('article', { class: 'card', id: d.id }, kids);
   }
 
-  function foldable(ds) { return ds.length > FOLD + 1; }
+  function foldable(ds) { return ds.length > FOLD; }
   function folded(s, ds) { return foldable(ds) && !state.open[s.id]; }
   function foldButton(s, ds) {
     if (!foldable(ds)) return null;

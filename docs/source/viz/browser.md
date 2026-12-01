@@ -332,8 +332,23 @@ share a **locus** (chromosome + range) set in the workspace bar — type
   cells in scope: median / mean distance or contact frequency).
   Large regions are pooled to ≤ 1,000 bins; drag a square to zoom.
 - **Stats** — radius of gyration per trace, distance vs genomic
-  distance (population with IQR band, focused cell on top), a histogram
-  of a cell field, or a scatter of two cell fields (click to focus).
+  distance (population with IQR band, focused cell on top), **contact
+  decay P(s)** of a contact map (raw cis counts per diagonal over the
+  total, with the power-law slope; the map picked by *source*; per-cell
+  maps summed over the view's cells or each compared group — also on
+  datasets with contact maps only), a histogram of a cell field, or a
+  scatter of two cell fields (click to focus).  Rg, distance and P(s)
+  take a **scope**: *all chromosomes*, *locus chromosome* (the whole
+  chromosome of the locus bar) or *locus window* (the locus bar's
+  `[start, end)`: spots, or pixels with both bins, inside it).  Rg can be
+  counted **per trace** or **per cell** (the median of a cell's traces);
+  with two groups compared per cell, the chart adds a two-sided
+  Mann–Whitney test (p and rank-biserial r).  The pane's badge names the
+  window and says when a large store was sampled (Stats read at most 2 M
+  spots, a random set of whole cells).  The same numbers in Python:
+  `uchrom.fea.contact_ps` / `log_bin_ps` and
+  `uchrom.fea.radius_of_gyration(cd, chrom, start=, end=)` (tutorial
+  {doc}`/tutorials/contact_decay_rg`).
 
 Cells can be coloured by numeric fields (genes, morphology) or by
 categorical ones such as `cell_type`, with a legend.
