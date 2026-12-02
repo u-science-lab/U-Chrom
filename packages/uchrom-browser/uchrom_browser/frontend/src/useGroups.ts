@@ -24,14 +24,22 @@ export function useGroupInfos(refs: readonly (GroupRef | null | undefined)[]): (
   const cellValues = useStore((s) => s.cellValues)
   const pal = useStore((s) => s.palette) // the selection's colour follows the theme
   const key = refs.join('\u0001')
+  const knownRefs = useMemo(
+    () =>
+      refs
+        .map((r) => (r ? parseFieldRef(r) : null))
+        .filter((f): f is NonNullable<typeof f> => !!f && fields.some((x) => x.name === f.field)),
+    [refs, fields],
+  )
+  const missingKey = knownRefs
+    .filter((f) => !(dsId && cellValues[fieldKey(dsId, f.field)]))
+    .map((f) => f.field)
+    .join('\u0000')
   useEffect(() => {
     if (!dsId) return
-    for (const r of refs) {
-      const f = r ? parseFieldRef(r) : null
-      if (f) loadFieldValues(dsId, f.field)
-    }
+    for (const f of knownRefs) loadFieldValues(dsId, f.field)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dsId, key])
+  }, [dsId, key, missingKey, knownRefs.length])
   return useMemo(
     () =>
       refs.map((r) =>

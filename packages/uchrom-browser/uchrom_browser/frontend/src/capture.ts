@@ -17,9 +17,11 @@ import { PANE_LABEL, type Pane } from './workspace'
 import type { Vector3dResult } from './render/vector3d'
 import { esc, num, paint, serialize, svgDocument } from './svg'
 import { recordCanvases } from './vectorcapture'
+import { buildDiagnosticsSummary, type CaptureDiagnostics } from './diagnostics'
 
 /** File formats of "Save image": a PNG of the screen, or editable vector graphics. */
 export type CaptureFormat = 'png' | 'svg' | 'pdf'
+export type CameraPreset = 'current' | 'xy' | 'xz' | 'yz'
 export const CAPTURE_MIME: Record<CaptureFormat, string> = { png: 'image/png', svg: 'image/svg+xml', pdf: 'application/pdf' }
 
 /** Characters kept in a filename part; anything else becomes '-'. */
@@ -168,6 +170,26 @@ export async function composePane(body: HTMLElement): Promise<HTMLCanvasElement>
       }
       continue
     }
+    if (el instanceof HTMLImageElement && el.complete && el.naturalWidth > 0) {
+      const layer = el.closest<HTMLElement>('.compare-layer')
+      const layerCs = layer ? getComputedStyle(layer) : null
+      const op = layerCs ? parseFloat(layerCs.opacity) : 1
+      const clip = layerCs?.clipPath
+      const inset = clip ? /inset\([^)]+\s+([^)\s]+)\)/.exec(clip) : null
+      g.save()
+      if (Number.isFinite(op) && op < 1) g.globalAlpha = op
+      if (inset && inset[1].endsWith('%')) {
+        const pct = parseFloat(inset[1]) / 100
+        const lr = layer!.getBoundingClientRect()
+        const cx = lr.left - box.left + lr.width * pct
+        g.beginPath()
+        g.rect(cx, lr.top - box.top, Math.max(0, lr.width * (1 - pct)), lr.height)
+        g.clip()
+      }
+      g.drawImage(el, r.x, r.y, r.w, r.h)
+      g.restore()
+      continue
+    }
     if (el.closest('svg')) continue
     const cs = getComputedStyle(el)
     if (opaque(cs.backgroundColor) && !el.querySelector('canvas, svg')) {
@@ -205,6 +227,35 @@ const vectorHooks = new Map<string, VectorHook>()
 export function registerVectorHook(paneId: string, hook: VectorHook | null) {
   if (hook) vectorHooks.set(paneId, hook)
   else vectorHooks.delete(paneId)
+}
+
+export interface AsyncVectorHook {
+  canvas: HTMLCanvasElement
+  buildSvg(): Promise<string>
+}
+const asyncVectorHooks = new Map<string, AsyncVectorHook>()
+export function registerAsyncVectorHook(paneId: string, hook: AsyncVectorHook | null) {
+  if (hook) asyncVectorHooks.set(paneId, hook)
+  else asyncVectorHooks.delete(paneId)
+}
+
+export interface CameraStateSnapshot {
+  position: [number, number, number]
+  quaternion: [number, number, number, number]
+  target: [number, number, number]
+}
+
+export interface CameraHook {
+  getState(): CameraStateSnapshot
+  withPresets<T>(presets: CameraPreset[], captureOne: () => Promise<T>): Promise<Record<string, T>>
+}
+const cameraHooks = new Map<string, CameraHook>()
+export function registerCameraHook(paneId: string, hook: CameraHook | null) {
+  if (hook) cameraHooks.set(paneId, hook)
+  else cameraHooks.delete(paneId)
+}
+export function getCameraHook(paneId: string): CameraHook | undefined {
+  return cameraHooks.get(paneId)
 }
 
 /** Split a CSS function's arguments at top-level commas. */
@@ -266,9 +317,18 @@ function inlineSvg(el: SVGSVGElement, r: { x: number; y: number; w: number; h: n
   const clone = el.cloneNode(true) as SVGSVGElement
   const src = [el, ...el.querySelectorAll('*')]
   const dst = [clone, ...clone.querySelectorAll('*')]
+  const toDrop: Element[] = []
   src.forEach((s, i) => {
     const d = dst[i]
     const cs = getComputedStyle(s)
+    if (s !== el && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0)) {
+      toDrop.push(d)
+      return
+    }
+    if (s instanceof SVGGElement) {
+      const op = parseFloat(cs.opacity)
+      if (Number.isFinite(op) && op < 1) d.setAttribute('opacity', String(op))
+    }
     if (s instanceof SVGGraphicsElement && !(s instanceof SVGSVGElement) && !(s instanceof SVGGElement)) {
       for (const a of ['fill', 'stroke'] as const) {
         const v = cs.getPropertyValue(a)
@@ -277,6 +337,8 @@ function inlineSvg(el: SVGSVGElement, r: { x: number; y: number; w: number; h: n
         if (p.opacity < 1 && p.color !== 'none') d.setAttribute(`${a}-opacity`, num(p.opacity))
       }
       if (cs.stroke !== 'none') d.setAttribute('stroke-width', cs.strokeWidth)
+      const op = parseFloat(cs.opacity)
+      if (Number.isFinite(op) && op < 1) d.setAttribute('opacity', String(op))
       if (s instanceof SVGTextElement) {
         // a text halo (stroke painted under the fill via CSS paint-order) would cover the
         // letters in readers without paint-order: dropped
@@ -291,6 +353,7 @@ function inlineSvg(el: SVGSVGElement, r: { x: number; y: number; w: number; h: n
     d.removeAttribute('class')
     d.removeAttribute('style')
   })
+  for (const d of toDrop) d.remove()
   clone.setAttribute('x', num(r.x))
   clone.setAttribute('y', num(r.y))
   clone.setAttribute('width', num(r.w))
@@ -336,6 +399,22 @@ export async function composePaneSvg(body: HTMLElement): Promise<{ svg: string; 
         parts.push(clipped(r, serialize(res.elements), 'view-3d'))
         continue
       }
+      const ahook = pane ? asyncVectorHooks.get(pane) : undefined
+      if (ahook && ahook.canvas === el) {
+        try {
+          const svgStr = await ahook.buildSvg()
+          const parsed = new DOMParser().parseFromString(svgStr, 'image/svg+xml')
+          const svgEl = parsed.documentElement
+          svgEl.setAttribute('x', '0')
+          svgEl.setAttribute('y', '0')
+          svgEl.setAttribute('width', num(r.w))
+          svgEl.setAttribute('height', num(r.h))
+          parts.push(clipped(r, new XMLSerializer().serializeToString(svgEl)))
+          continue
+        } catch {
+          /* fall through to bitmap fallback */
+        }
+      }
       const rec = recs.get(el)
       if (rec) {
         rec.unsupported.forEach((u) => notes.add(`Not reproduced as vectors: canvas ${u}`))
@@ -352,6 +431,10 @@ export async function composePaneSvg(body: HTMLElement): Promise<{ svg: string; 
         parts.push(`<image x="${num(r.x)}" y="${num(r.y)}" width="${num(r.w)}" height="${num(r.h)}" preserveAspectRatio="none" xlink:href="${href}" href="${href}"/>`)
         notes.add('A canvas without a vector drawing was embedded as pixels.')
       }
+      continue
+    }
+    if (el instanceof HTMLImageElement && el.complete && el.naturalWidth > 0 && el.src) {
+      parts.push(`<image x="${num(r.x)}" y="${num(r.y)}" width="${num(r.w)}" height="${num(r.h)}" preserveAspectRatio="xMidYMid meet" xlink:href="${esc(el.src)}" href="${esc(el.src)}"/>`)
       continue
     }
     if (el instanceof SVGSVGElement) {
@@ -445,6 +528,69 @@ function toBlob(cv: HTMLCanvasElement): Promise<Blob> {
   return new Promise((resolve, reject) => cv.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG encoding failed'))), 'image/png'))
 }
 
+/** Fraction of pixels in `cv` that differ from the pane background colour. */
+export function canvasNonBgFraction(cv: HTMLCanvasElement, bgCss: string): number | null {
+  try {
+    const g = cv.getContext('2d')
+    if (!g || !cv.width || !cv.height) return null
+    const data = g.getImageData(0, 0, cv.width, cv.height).data
+    const p = paint(bgCss)
+    const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(p.color)
+    const br = m ? parseInt(m[1], 16) : 0
+    const bg = m ? parseInt(m[2], 16) : 0
+    const bb = m ? parseInt(m[3], 16) : 0
+    const total = cv.width * cv.height
+    const step = Math.max(1, Math.floor(total / 16384))
+    let sampled = 0
+    let nonBg = 0
+    for (let i = 0; i < total; i += step) {
+      sampled++
+      const o = i * 4
+      if (Math.abs(data[o] - br) > 2 || Math.abs(data[o + 1] - bg) > 2 || Math.abs(data[o + 2] - bb) > 2) {
+        nonBg++
+      }
+    }
+    return sampled > 0 ? nonBg / sampled : null
+  } catch {
+    return null
+  }
+}
+
+/** Collect quantitative render diagnostics for `pane` from store + composed canvas. */
+export function collectPaneDiagnostics(body: HTMLElement, pane: Pane, composedCanvas?: HTMLCanvasElement): CaptureDiagnostics {
+  const s = useStore.getState()
+  const ds = s.datasets.find((d) => d.id === s.activeDatasetId)
+  const v = activeView(s)
+  const locus = resolveLocus(v.locus, datasetChroms(ds))
+  const rows = Object.values(s.paneDiagnostics).filter((d) => d.paneId === pane.id)
+  const allCells = (ds ? s.cells[ds.id] : undefined)?.length ?? ds?.n_cells ?? 0
+  const selectedCells = v.selection?.cells.length ?? (v.focusCell ? 1 : 0)
+  let visibleCells = allCells
+  if (pane.scope?.kind === 'cell') visibleCells = 1
+  else if (pane.scope?.kind === 'group') {
+    const gid = pane.scope.group
+    const sg = (s.savedGroups[ds?.name ?? ''] ?? []).find((g) => g.id === gid)
+    if (sg) visibleCells = sg.cells.length
+  } else if (v.focusCell && (!pane.scope || pane.scope.kind === 'focus')) {
+    visibleCells = 1
+  } else if (v.selection && (!pane.scope || pane.scope.kind === 'focus')) {
+    visibleCells = v.selection.cells.length
+  }
+  const bg = backgroundOf(body.querySelector<HTMLElement>('canvas')?.parentElement ?? body)
+  const nonBg = composedCanvas ? canvasNonBgFraction(composedCanvas, bg) : null
+  const cam = pane.type === '3d' ? cameraHooks.get(pane.id)?.getState() : undefined
+  return buildDiagnosticsSummary({
+    paneId: pane.id,
+    paneType: pane.type,
+    locus,
+    rows,
+    visibleCells,
+    selectedCells,
+    canvasNonBgFraction: nonBg,
+    camera: cam,
+  })
+}
+
 export interface Capture {
   blob: Blob
   filename: string
@@ -454,19 +600,31 @@ export interface Capture {
   height: number
   /** what the vector file does not reproduce exactly */
   notes: string[]
+  diagnostics?: CaptureDiagnostics
 }
 
 /** Pane body element → PNG / SVG / PDF blob + filename (no download). */
-export async function capturePane(body: HTMLElement, pane: Pane, format: CaptureFormat = 'png'): Promise<Capture> {
+export async function capturePane(
+  body: HTMLElement,
+  pane: Pane,
+  format: CaptureFormat = 'png',
+  opts: { includeDiagnostics?: boolean } = {},
+): Promise<Capture> {
   const filename = paneFilename(pane, new Date(), format)
   if (format === 'png') {
     const cv = await composePane(body)
-    return { blob: await toBlob(cv), filename, format, width: cv.width, height: cv.height, notes: [] }
+    const diagnostics = opts.includeDiagnostics ? collectPaneDiagnostics(body, pane, cv) : undefined
+    return { blob: await toBlob(cv), filename, format, width: cv.width, height: cv.height, notes: [], ...(diagnostics ? { diagnostics } : {}) }
   }
   const { svg, width, height, notes } = await composePaneSvg(body)
-  if (format === 'svg') return { blob: new Blob([svg], { type: CAPTURE_MIME.svg }), filename, format, width, height, notes }
+  let diagnostics: CaptureDiagnostics | undefined
+  if (opts.includeDiagnostics) {
+    const cv = await composePane(body)
+    diagnostics = collectPaneDiagnostics(body, pane, cv)
+  }
+  if (format === 'svg') return { blob: new Blob([svg], { type: CAPTURE_MIME.svg }), filename, format, width, height, notes, ...(diagnostics ? { diagnostics } : {}) }
   const pdf = await svgToPdf(svg, width, height)
-  return { blob: pdf.blob, filename, format, width, height, notes: [...notes, ...pdf.notes] }
+  return { blob: pdf.blob, filename, format, width, height, notes: [...notes, ...pdf.notes], ...(diagnostics ? { diagnostics } : {}) }
 }
 
 function download(blob: Blob, filename: string) {

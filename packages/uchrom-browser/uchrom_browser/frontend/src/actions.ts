@@ -5,14 +5,19 @@
  * could click.  Names and arguments are defined in `uchrom_browser/ui_tools.json`.
  */
 
-import { fetchGroupCells, registerGroup } from './api'
-import { CAPTURE_MIME, capturePane } from './capture'
+import { fetchGroupCells, listDatasets, registerGroup } from './api'
+import type { VisualAnnotation } from './annotations'
+import { CAPTURE_MIME, capturePane, getCameraHook, type CameraPreset } from './capture'
+import { parseColorScale } from './colormaps'
+import { extractWorkbenchInitialState, parseCustomSpec, parseCustomState, type CompareMode, type CustomViewSpec } from './customSpec'
 import { FIELD_PREFIX, fieldGroupRef, SAME_AS_VIEW, type RowScopeSpec, type ScopeSpec } from './groups'
 import type { GenomeRow } from './genomeRows'
 import { clampLocus, datasetChroms } from './genome'
-import { activeView, useStore } from './store'
+import { clearMatrixCache } from './matrixCache'
+import { EMPTY_ANNOTATIONS, activeView, useStore } from './store'
+import { triageTargetLocus } from './triage'
 import { resolveLocus } from './useLocus'
-import { LAYOUTS, addPane, removePane, setLayout, type Pane, type PaneType, type StatsKind, type WsLayout } from './workspace'
+import { LAYOUTS, addPane, removePane, setLayout, updatePane, type Pane, type PaneType, type StatsKind, type WsLayout } from './workspace'
 import toolDefs from '../../ui_tools.json'
 
 export type ActionArgs = Record<string, unknown>
@@ -31,6 +36,80 @@ function ctx() {
   const ds = s.datasets.find((d) => d.id === s.activeDatasetId)
   if (!ds) throw new Error('no dataset is open')
   return { s, ds, view: activeView(s) }
+}
+
+function resolveTargetDataset(datasetIdArg?: unknown) {
+  const s = useStore.getState()
+  const targetId = optStr(datasetIdArg) ?? s.activeDatasetId
+  if (!targetId) throw new Error('no dataset is open')
+  const ds = s.datasets.find((d) => d.id === targetId)
+  if (!ds) throw new Error(`unknown dataset: ${targetId}`)
+  return { s, ds }
+}
+
+async function focusAnnotationTarget(ann: VisualAnnotation): Promise<void> {
+  if (useStore.getState().activeDatasetId !== ann.dataset_id) {
+    useStore.getState().setActiveDataset(ann.dataset_id)
+  }
+  const s = useStore.getState()
+  const ds = s.datasets.find((d) => d.id === ann.dataset_id)
+  if (ds && ann.chrom && typeof ann.start === 'number') {
+    const loc = triageTargetLocus(
+      {
+        id: ann.id,
+        label: ann.label,
+        chrom: ann.chrom,
+        start: ann.start,
+        end: ann.end ?? undefined,
+        chrom2: ann.chrom2 ?? undefined,
+        start2: ann.start2 ?? undefined,
+        end2: ann.end2 ?? undefined,
+      },
+      datasetChroms(ds),
+    )
+    if (loc) s.setLocus(loc)
+  }
+  if (ann.cells?.length) {
+    await ACTIONS.select_cells({ cells: ann.cells })
+  } else if (ann.cell_id) {
+    if ((s.cells[ann.dataset_id] ?? []).some((c) => c.cell_id === ann.cell_id)) {
+      s.focusCell(ann.cell_id)
+    }
+  }
+  if (ann.space?.startsWith('spatial:')) {
+    const [, spKey, regName] = ann.space.split(':')
+    useStore.getState().setWorkspace((ws) => {
+      let next = ws
+      for (const p of ws.panes) {
+        if (p.type === 'spatial') {
+          next = updatePane(next, p.id, {
+            ...(spKey ? { spatialKey: spKey } : {}),
+            ...(regName ? { region: regName } : {}),
+          })
+        }
+      }
+      return next
+    })
+  } else if (ann.space?.startsWith('embedding:')) {
+    const rest = ann.space.slice('embedding:'.length)
+    const [embKey, dimPair] = rest.split(':')
+    let parsedDims: [number, number] = [0, 1]
+    if (dimPair) {
+      const parts = dimPair.split(',').map((n) => Number(n))
+      if (parts.length === 2 && Number.isInteger(parts[0]) && Number.isInteger(parts[1]) && parts[0] >= 0 && parts[1] >= 0) {
+        parsedDims = [parts[0], parts[1]]
+      }
+    }
+    if (embKey) {
+      useStore.getState().setWorkspace((ws) => {
+        let next = ws
+        for (const p of ws.panes) {
+          if (p.type === 'embedding') next = updatePane(next, p.id, { embeddingKey: embKey, dims: parsedDims })
+        }
+        return next
+      })
+    }
+  }
 }
 
 const str = (v: unknown, name: string): string => {
@@ -60,7 +139,13 @@ export function genomeRows(rows: unknown, cellIds: ReadonlySet<string>, groupIds
   return rows.map((r, i) => {
     const o = (r ?? {}) as Record<string, unknown>
     const scope = rowScope(o.cells, cellIds, groupIds)
-    const base = scope ? { scope } : {}
+    const scaleGroup = optStr(o.scale_group) ?? optStr(o.scaleGroup)
+    const color = parseColorScale(o.color)
+    const base = {
+      ...(scope ? { scope } : {}),
+      ...(scaleGroup ? { scaleGroup } : {}),
+      ...(color ? { color } : {}),
+    }
     switch (o.kind) {
       case 'track':
         return { kind: 'track', track: str(o.track, `rows[${i}].track`), ...base }
@@ -94,6 +179,60 @@ function paneInfo(p: Pane) {
       : {}),
     ...(p.type === 'matrix' && p.source !== undefined ? { source: p.source } : {}),
     embedding: p.embeddingKey,
+    ...(p.scaleGroup ? { scale_group: p.scaleGroup } : {}),
+    ...(p.type === 'custom'
+      ? {
+          custom_title: p.customTitle ?? null,
+          artifact_id: p.artifactId ?? null,
+          compare_mode: p.compareMode ?? null,
+        }
+      : {}),
+  }
+}
+
+/** Canonical workspace snapshot shared by `describe_workspace` and AG-UI state sync. */
+export function getWorkspaceSnapshot(): Record<string, unknown> | null {
+  const s = useStore.getState()
+  const ds = s.datasets.find((d) => d.id === s.activeDatasetId)
+  if (!ds) return null
+  const view = activeView(s)
+  return {
+    dataset: {
+      id: ds.id,
+      name: ds.name,
+      path: ds.path,
+      n_cells: ds.n_cells,
+      n_spots: ds.n_spots,
+      cell_fields: (ds.cell_fields ?? []).map((f) => ({ name: f.name, kind: f.kind, ...(f.overlay ? { overlay: true } : {}) })),
+      embeddings: (ds.embeddings ?? []).map((e) => e.key),
+      tracks: (ds.tracks ?? []).map((t) => t.name),
+      contact_maps: (ds.contact_maps ?? []).map((m) => m.key),
+      overlays: ds.overlays ?? [],
+      overlay_revision: ds.overlay_revision ?? 0,
+    },
+    views: s.workspace.panes.map(paneInfo),
+    active_view: s.workspace.activePane,
+    layout: s.workspace.layout,
+    focus: { cell: view.focusCell, group: view.focusGroup },
+    selection: view.selection ? { group: view.selection.id, n_cells: view.selection.cells.length, cells: view.selection.cells } : null,
+    saved_groups: (s.savedGroups[ds.name] ?? []).map((g) => ({ group: g.id, name: g.name, n_cells: g.cells.length })),
+    locus: resolveLocus(view.locus, datasetChroms(ds)),
+    annotations: s.annotations[ds.id] ?? EMPTY_ANNOTATIONS,
+    custom_state: Object.fromEntries(
+      s.workspace.panes
+        .map((pane) => [pane.id, s.customState[ds.id]?.[pane.id]])
+        .filter((entry): entry is [string, Record<string, unknown>] => entry[1] !== undefined),
+    ),
+    active_interrupt: s.activeInterrupt
+      ? {
+          id: s.activeInterrupt.id,
+          kind: s.activeInterrupt.kind,
+          title: s.activeInterrupt.title,
+          dataset_id: s.activeInterrupt.dataset_id,
+          status: s.activeInterrupt.status,
+          cursor: s.triageIndex,
+        }
+      : null,
   }
 }
 
@@ -104,25 +243,43 @@ async function toBase64(blob: Blob): Promise<string> {
   return btoa(s)
 }
 
+function applyCustomArgs(opts: Partial<Omit<Pane, 'id' | 'type'>>, args: ActionArgs, datasetId?: string): CustomViewSpec | undefined {
+  const parsed = args.spec === undefined ? undefined : parseCustomSpec(args.spec)
+  if (optStr(args.title)) opts.customTitle = optStr(args.title)
+  if (optStr(args.artifact_id)) {
+    opts.artifactId = optStr(args.artifact_id)
+    if (datasetId) opts.customSpecDatasetId = datasetId
+  }
+  if (parsed) {
+    opts.artifactId = null
+    opts.customTitle = opts.customTitle ?? parsed.title ?? null
+    if (datasetId) opts.customSpecDatasetId = datasetId
+    const rawLen = JSON.stringify(parsed).length
+    opts.customSpec = rawLen <= 16_384 ? parsed as unknown as Record<string, unknown> : undefined
+  }
+  const cm = optStr(args.compare_mode)
+  if (cm) {
+    if (!['single', 'split', 'swipe', 'blend'].includes(cm)) throw new Error(`compare_mode must be single, split, swipe or blend`)
+    opts.compareMode = cm as CompareMode
+  }
+  if (typeof args.swipe === 'number' && Number.isFinite(args.swipe)) opts.swipe = Math.max(0, Math.min(1, args.swipe))
+  if (typeof args.opacity === 'number' && Number.isFinite(args.opacity)) opts.blendOpacity = Math.max(0, Math.min(1, args.opacity))
+  if (typeof args.sync_locus === 'boolean') opts.syncLocus = args.sync_locus
+  if (typeof args.sync_selection === 'boolean') opts.syncSelection = args.sync_selection
+  return parsed
+}
+
+function prepareCustomState(spec: CustomViewSpec | undefined, patch: unknown, current?: Record<string, unknown>) {
+  if (spec?.kind !== 'workbench' && patch === undefined) return undefined
+  const defaults = spec?.kind === 'workbench' ? extractWorkbenchInitialState(spec) : {}
+  return parseCustomState({ ...defaults, ...current, ...(patch === undefined ? {} : parseCustomState(patch)) })
+}
+
 export const ACTIONS: Record<string, Action> = {
   async describe_workspace() {
-    const { s, ds, view } = ctx()
-    return {
-      dataset: {
-        id: ds.id, name: ds.name, path: ds.path, n_cells: ds.n_cells, n_spots: ds.n_spots,
-        cell_fields: (ds.cell_fields ?? []).map((f) => ({ name: f.name, kind: f.kind })),
-        embeddings: (ds.embeddings ?? []).map((e) => e.key),
-        tracks: (ds.tracks ?? []).map((t) => t.name),
-        contact_maps: (ds.contact_maps ?? []).map((m) => m.key),
-      },
-      views: s.workspace.panes.map(paneInfo),
-      active_view: s.workspace.activePane,
-      layout: s.workspace.layout,
-      focus: { cell: view.focusCell, group: view.focusGroup },
-      selection: view.selection ? { group: view.selection.id, n_cells: view.selection.cells.length } : null,
-      saved_groups: (s.savedGroups[ds.name] ?? []).map((g) => ({ group: g.id, name: g.name, n_cells: g.cells.length })),
-      locus: resolveLocus(view.locus, datasetChroms(ds)),
-    }
+    const snap = getWorkspaceSnapshot()
+    if (!snap) throw new Error('no dataset is open')
+    return snap
   },
 
   async get_selection() {
@@ -139,13 +296,15 @@ export const ACTIONS: Record<string, Action> = {
   },
 
   async select_cells(args) {
-    const { s, ds } = ctx()
+    const { s, ds } = resolveTargetDataset(args.dataset_id)
     const cells = args.cells
     if (!Array.isArray(cells) || !cells.length) throw new Error('cells must be a non-empty list of cell ids')
     const reg = await registerGroup(ds.id, cells.map(String), optStr(args.name))
     const canonical = await fetchGroupCells(ds.id, reg.id)
-    s.setSelection({ id: reg.id, cells: canonical.cells })
-    if (optStr(args.name)) useStore.getState().saveSelection(optStr(args.name)!)
+    s.setSelection({ id: reg.id, cells: canonical.cells }, ds.id)
+    if (optStr(args.name) && useStore.getState().activeDatasetId === ds.id) {
+      useStore.getState().saveSelection(optStr(args.name)!)
+    }
     return { group: reg.id, cells: canonical.cells, n_cells: canonical.n_cells, n_unknown: reg.n_unknown }
   },
 
@@ -168,8 +327,7 @@ export const ACTIONS: Record<string, Action> = {
       const { ds } = ctx()
       if (!(s.cells[ds.id] ?? []).some((c) => c.cell_id === cell)) throw new Error(`unknown cell: ${cell}`)
       s.focusCell(cell)
-    }
-    else {
+    } else {
       s.focusGroup(null)
       s.focusCell(null)
     }
@@ -192,7 +350,7 @@ export const ACTIONS: Record<string, Action> = {
   async open_view(args) {
     const { s, ds } = ctx()
     const type = str(args.type, 'type') as PaneType
-    if (!['3d', 'spatial', 'embedding', 'genome', 'matrix', 'stats'].includes(type)) throw new Error(`unknown view type: ${type}`)
+    if (!['3d', 'spatial', 'embedding', 'genome', 'matrix', 'stats', 'custom'].includes(type)) throw new Error(`unknown view type: ${type}`)
     const cellIds = new Set((s.cells[ds.id] ?? []).map((c) => c.cell_id))
     const groupIds = new Set((s.savedGroups[ds.name] ?? []).map((g) => g.id))
     const opts: Partial<Omit<Pane, 'id' | 'type'>> = {}
@@ -220,19 +378,74 @@ export const ACTIONS: Record<string, Action> = {
       if (optStr(args.field_y)) opts.fieldY = optStr(args.field_y)
     }
     if (type === 'embedding' && optStr(args.embedding)) opts.embeddingKey = optStr(args.embedding)
-    if (type === 'matrix' && optStr(args.source)) opts.source = optStr(args.source)
+    if (type === 'matrix') {
+      if (optStr(args.source)) opts.source = optStr(args.source)
+      if (optStr(args.scale_group)) opts.scaleGroup = optStr(args.scale_group)
+    }
     if (type === 'spatial') {
       if (optStr(args.spatial)) opts.spatialKey = optStr(args.spatial)
       if (optStr(args.region)) opts.region = optStr(args.region)
       if (typeof args.image_opacity === 'number') opts.imageOpacity = Math.max(0, Math.min(1, args.image_opacity))
     }
+    const parsed = type === 'custom' ? applyCustomArgs(opts, args, ds.id) : undefined
+    const state = type === 'custom' ? prepareCustomState(parsed, args.custom_state) : undefined
     let id = ''
     s.setWorkspace((ws) => {
       const next = addPane(ws, type, opts)
       id = next.activePane
       return next
     })
+    if (parsed) s.setCustomSpec(id, parsed, ds.id)
+    if (state) s.setCustomState(id, state, { replace: true, datasetId: ds.id })
     return { pane: id }
+  },
+
+  async update_view(args) {
+    const { s, ds } = ctx()
+    const paneId = str(args.pane, 'pane')
+    const cur = s.workspace.panes.find((p) => p.id === paneId)
+    if (!cur) throw new Error(`no view ${paneId}`)
+    const patch: Partial<Omit<Pane, 'id'>> = {}
+    if (args.scale_group !== undefined) patch.scaleGroup = optStr(args.scale_group)
+    const parsed = cur.type === 'custom' ? applyCustomArgs(patch, args, ds.id) : undefined
+    const state = cur.type === 'custom' ? prepareCustomState(parsed, args.custom_state, s.customState[ds.id]?.[paneId]) : undefined
+    s.setWorkspace((ws) => updatePane(ws, paneId, patch))
+    if (parsed) s.setCustomSpec(paneId, parsed, ds.id)
+    if (state) s.setCustomState(paneId, state, { replace: true, datasetId: ds.id })
+    return { pane: paneId }
+  },
+
+  async get_custom_state(args) {
+    const { s, ds } = ctx()
+    const pane = optStr(args.pane) ?? s.workspace.activePane
+    if (!s.workspace.panes.some((item) => item.id === pane)) throw new Error(`no view ${pane}`)
+    return { dataset_id: ds.id, pane, state: s.customState[ds.id]?.[pane] ?? {} }
+  },
+
+  async set_custom_state(args) {
+    const { s, ds } = ctx()
+    const pane = optStr(args.pane) ?? s.workspace.activePane
+    if (!s.workspace.panes.some((item) => item.id === pane)) throw new Error(`no view ${pane}`)
+    if (!args.state || typeof args.state !== 'object' || Array.isArray(args.state)) throw new Error('state must be an object')
+    s.setCustomState(pane, args.state as Record<string, unknown>, { replace: args.replace === true, datasetId: ds.id })
+    return { dataset_id: ds.id, pane, state: useStore.getState().customState[ds.id]?.[pane] ?? {} }
+  },
+
+  async refresh_dataset(args) {
+    const s = useStore.getState()
+    const targetId = optStr(args.dataset_id) ?? s.activeDatasetId
+    if (!targetId) throw new Error('no dataset is open')
+    const all = await listDatasets()
+    const found = all.find((d) => d.id === targetId)
+    if (!found) throw new Error(`unknown dataset: ${targetId}`)
+    s.refreshDataset(found)
+    clearMatrixCache(found.id)
+    const current = useStore.getState().datasets.find((d) => d.id === targetId) ?? found
+    return {
+      id: current.id,
+      overlay_revision: current.overlay_revision ?? 0,
+      overlays: current.overlays ?? [],
+    }
   },
 
   async show_view(args) {
@@ -268,6 +481,43 @@ export const ACTIONS: Record<string, Action> = {
     return { field }
   },
 
+  async add_annotation(args) {
+    const { s, ds } = resolveTargetDataset(args.dataset_id)
+    const ann = s.addAnnotation(ds.id, { ...args, author: args.author === 'user' ? 'user' : 'agent' })
+    if (args.focus === true) await focusAnnotationTarget(ann)
+    const count = (useStore.getState().annotations[ds.id] ?? EMPTY_ANNOTATIONS).length
+    return { ...ann, annotation: ann, count }
+  },
+
+  async list_annotations(args) {
+    const { s, ds } = resolveTargetDataset(args.dataset_id)
+    let list = [...(s.annotations[ds.id] ?? EMPTY_ANNOTATIONS)]
+    const author = optStr(args.author)
+    if (author && author !== 'all') list = list.filter((a) => a.author === author)
+    const kind = optStr(args.kind)
+    if (kind) list = list.filter((a) => a.kind === kind)
+    return { dataset_id: ds.id, annotations: list, count: list.length }
+  },
+
+  async remove_annotation(args) {
+    const { s, ds } = resolveTargetDataset(args.dataset_id)
+    const clearAll = args.clear_all === true
+    const id = optStr(args.id)
+    if (!clearAll && !id) throw new Error('provide id or clear_all=true')
+    const removed = s.removeAnnotation(ds.id, id, clearAll)
+    const count = (useStore.getState().annotations[ds.id] ?? EMPTY_ANNOTATIONS).length
+    return { removed, count }
+  },
+
+  async focus_annotation(args) {
+    const { s, ds } = resolveTargetDataset(args.dataset_id)
+    const id = str(args.id, 'id')
+    const ann = (s.annotations[ds.id] ?? EMPTY_ANNOTATIONS).find((a) => a.id === id)
+    if (!ann) throw new Error(`unknown annotation: ${id}`)
+    await focusAnnotationTarget(ann)
+    return { ...ann, annotation: ann }
+  },
+
   async capture_view(args) {
     const s = useStore.getState()
     const id = optStr(args.pane) ?? s.workspace.activePane
@@ -278,9 +528,37 @@ export const ACTIONS: Record<string, Action> = {
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
     const format = optStr(args.format) ?? 'png'
     if (format !== 'png' && format !== 'svg' && format !== 'pdf') throw new Error(`format must be png, svg or pdf, not ${format}`)
-    const { blob, filename, width, height, notes } = await capturePane(body, pane, format)
+    const includeDiagnostics = args.include_diagnostics === true
+    const presetsRaw = Array.isArray(args.camera_presets) ? args.camera_presets.map(String) : null
+    if (presetsRaw) {
+      for (const p of presetsRaw) {
+        if (!['current', 'xy', 'xz', 'yz'].includes(p)) throw new Error(`unknown camera preset: ${p}`)
+      }
+      if (pane.type !== '3d') throw new Error('camera_presets is only supported for 3d views')
+    }
+    const camHook = presetsRaw && pane.type === '3d' ? getCameraHook(id) : undefined
+    let views: Record<string, { data_base64: string; width: number; height: number }> | undefined
+    if (camHook && presetsRaw && presetsRaw.length) {
+      views = await camHook.withPresets(presetsRaw as CameraPreset[], async () => {
+        await new Promise((r) => requestAnimationFrame(() => r(undefined)))
+        const cap = await capturePane(body, pane, format)
+        return { data_base64: await toBase64(cap.blob), width: cap.width, height: cap.height }
+      })
+    }
+    const { blob, filename, width, height, notes, diagnostics } = await capturePane(body, pane, format, { includeDiagnostics })
     const data = await toBase64(blob)
-    return { data_base64: data, ...(format === 'png' ? { png_base64: data } : {}), mime: CAPTURE_MIME[format], format, width, height, filename, notes }
+    return {
+      data_base64: data,
+      ...(format === 'png' ? { png_base64: data } : {}),
+      mime: CAPTURE_MIME[format],
+      format,
+      width,
+      height,
+      filename,
+      notes,
+      ...(diagnostics ? { diagnostics } : {}),
+      ...(views ? { views } : {}),
+    }
   },
 }
 

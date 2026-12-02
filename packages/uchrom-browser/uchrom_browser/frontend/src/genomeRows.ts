@@ -59,6 +59,8 @@ export interface GenomeRow {
   agg?: TrackAgg
   /** matrix: colour scale changes from the defaults of its kind (absent = defaults) */
   color?: ColorScaleSetting
+  /** matrix / track: shared scale-lock group name across rows & panes */
+  scaleGroup?: string | null
 }
 
 export const ROW_HEIGHT: Record<GenomeRowKind, number> = { matrix: 200, track: 44, intervals: 22, clusters: 240 }
@@ -122,7 +124,7 @@ export function resizeRow(rows: GenomeRow[], id: string, height: number): Genome
 }
 
 /** Settings of a row edited in the inspector. */
-export type RowSetting = 'source' | 'resolution' | 'balance' | 'stat' | 'threshold' | 'maxDist' | 'flip' | 'shape' | 'track' | 'key' | 'height' | 'agg' | 'ratioTo' | 'minSize' | 'maxSize'
+export type RowSetting = 'source' | 'resolution' | 'balance' | 'stat' | 'threshold' | 'maxDist' | 'flip' | 'shape' | 'track' | 'key' | 'height' | 'agg' | 'ratioTo' | 'minSize' | 'maxSize' | 'scaleGroup'
 
 /**
  * Row patch for one edited setting (text inputs arrive as strings, check
@@ -175,6 +177,8 @@ export function rowPatch(setting: RowSetting, value: string | boolean): Partial<
         return null
       }
     }
+    case 'scaleGroup':
+      return { scaleGroup: text || null }
     default:
       return null
   }
@@ -243,6 +247,7 @@ export function parseRows(raw: unknown): GenomeRow[] | null {
     if (x.agg === 'mean' || x.agg === 'median' || x.agg === 'max') row.agg = x.agg
     const color = parseColorScale(x.color)
     if (color) row.color = color
+    if (typeof x.scaleGroup === 'string' && x.scaleGroup.trim()) row.scaleGroup = x.scaleGroup.trim()
     out.push(row)
   }
   return new Set(out.map((r) => r.id)).size === out.length ? out : null

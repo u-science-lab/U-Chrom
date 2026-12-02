@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { projectAnnotationToGenomeMatrixRow, toAxisSpan } from '../annotations'
 import { useCaptureEpoch } from '../vectorcapture'
+import { useEffectiveAnnotations } from '../useAnnotations'
 import { fetchClusters, fetchContacts, fetchDistance, fetchIntervals, fetchTracks } from '../api'
 import { fmtBp } from '../filters'
 import { fmtPos, fmtSpan, genomeToChrom, isGenome, niceTicks, panLocus, queryRegion, regionKey, zoomLocus, GENOME, type Locus } from '../genome'
@@ -29,7 +31,9 @@ import {
   type TriangleGeom,
 } from '../genomeRows'
 import { ALL_CELLS_REF, isMultiCell, resolveRowScope, scopeKey, scopeParams, scopeText, type GroupInfo, type Scope } from '../groups'
-import type { MatrixData } from '../matrix'
+import { scaleFor, type MatrixData } from '../matrix'
+import { cachedMatrix, hasCachedMatrix } from '../matrixCache'
+import { computeValueDiagnostics, jointScaleRange } from '../scaleGroup'
 import { ColorScaleControls, useMatrixScale } from './ColorScaleControls'
 import type { ColorScaleSetting, MatrixKind } from '../colormaps'
 import { hasCoords, useStore } from '../store'
@@ -50,32 +54,7 @@ import { Select } from './Select'
 const AXIS_H = 26
 const STAT_LABEL: Record<DistanceStat, string> = { median: 'median distance', mean: 'mean distance', contact: 'contact frequency' }
 
-// ---- matrix cache: (source, locus, params) → decoded matrix -------------------
-
-const MATRIX_CACHE_SIZE = 32
-const matrixCache = new Map<string, MatrixData>()
-const inflight = new Map<string, Promise<MatrixData>>()
-
-function cachedMatrix(key: string, load: () => Promise<MatrixData>): Promise<MatrixData> {
-  const hit = matrixCache.get(key)
-  if (hit) {
-    matrixCache.delete(key) // LRU: most recent last
-    matrixCache.set(key, hit)
-    return Promise.resolve(hit)
-  }
-  let p = inflight.get(key)
-  if (!p) {
-    p = load()
-      .then((m) => {
-        matrixCache.set(key, m)
-        while (matrixCache.size > MATRIX_CACHE_SIZE) matrixCache.delete(matrixCache.keys().next().value as string)
-        return m
-      })
-      .finally(() => inflight.delete(key))
-    inflight.set(key, p)
-  }
-  return p
-}
+// ---- matrix cache lives in ../matrixCache.ts ---------------------------------
 
 // ---- rows of the pane (per dataset, defaults until edited) ------------------
 
@@ -215,8 +194,12 @@ export function GenomeInspector({ pane }: { pane: Pane }) {
 }
 
 /** What a matrix row holds (decides its default colour scale). */
-export function rowMatrixKind(row: GenomeRow): MatrixKind {
-  if (row.source !== 'distance') return 'contacts'
+export function rowMatrixKind(row: GenomeRow, ds?: DatasetSummary): MatrixKind {
+  if (row.source !== 'distance') {
+    const m = ds?.contact_maps?.find((x) => x.key === row.source)
+    if (m?.value_kind) return scaleFor(m.value_kind)
+    return 'contacts'
+  }
   return row.stat === 'contact' ? 'frequency' : 'distance'
 }
 
@@ -259,15 +242,27 @@ function RowSettings({
   return (
     <div className="row-card-body">
       {row.kind === 'matrix' && <MatrixTools row={row} ds={ds} set={set} multi={multi} />}
-      {row.kind === 'matrix' && <ColorScaleControls kind={rowMatrixKind(row)} value={row.color} onChange={setColor} auto={auto} />}
+      {row.kind === 'matrix' && (
+        <ColorScaleControls
+          kind={rowMatrixKind(row, ds)}
+          value={row.color}
+          onChange={setColor}
+          auto={auto}
+          scaleGroup={row.scaleGroup}
+          onScaleGroup={(sg) => set('scaleGroup', sg ?? '')}
+        />
+      )}
       {row.kind === 'track' && (
-        <Select value={row.track ?? ''} onChange={(e) => set('track', e.target.value)} title="Track">
-          {(ds.tracks ?? []).map((t) => (
-            <option key={t.name} value={t.name}>
-              {t.name}
-            </option>
-          ))}
-        </Select>
+        <>
+          <Select value={row.track ?? ''} onChange={(e) => set('track', e.target.value)} title="Track">
+            {(ds.tracks ?? []).map((t) => (
+              <option key={t.name} value={t.name}>
+                {t.name}
+              </option>
+            ))}
+          </Select>
+          <TextSetting label="scale group" value={row.scaleGroup ?? ''} placeholder="none" onCommit={(v) => set('scaleGroup', v)} title="Lock y-axis scale with other track rows sharing the same group name" />
+        </>
       )}
       {rowTakesGroup(row, ds) && (
         <label className="insp-text small scope-line" title="Which cells this row shows">
@@ -400,13 +395,15 @@ export function GenomeView({ pane }: { pane: Pane }) {
   const trackSig = [...trackReqs].map(([k, e]) => `${k}=${e.names.join(',')}`).join('|')
   const [tracks, setTracks] = useState<Record<string, TrackData>>({})
   const [trackError, setTrackError] = useState<string | null>(null)
+  const overlayRev = ds?.overlay_revision ?? 0
   useEffect(() => {
     if (!ds || !locus || !trackReqs.size) return
     let live = true
     const t = setTimeout(() => {
       for (const [k, e] of trackReqs) {
         const p = scopeParams(e.scope)
-        fetchTracks(ds.id, e.names, queryRegion(locus), { cellId: p.cellId, group: p.group, agg: e.agg })
+        const hasOverlay = e.names.some((n) => (ds.tracks ?? []).find((x) => x.name === n)?.overlay)
+        fetchTracks(ds.id, e.names, queryRegion(locus), { cellId: p.cellId, group: p.group, agg: e.agg, rev: hasOverlay ? overlayRev : null })
           .then((d) => live && (setTracks((m) => ({ ...m, [k]: d })), setTrackError(null)))
           .catch((err: Error) => live && setTrackError(err.message))
       }
@@ -416,7 +413,7 @@ export function GenomeView({ pane }: { pane: Pane }) {
       clearTimeout(t)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ds?.id, trackSig, regionKey(locus)])
+  }, [ds?.id, trackSig, regionKey(locus), overlayRev])
 
   // interval tables shown as rows (the boundaries of domains also guide the matrix rows)
   const ivKeys = [...new Set(rows.filter((r) => r.kind === 'intervals' && r.key).map((r) => r.key!))]
@@ -427,7 +424,8 @@ export function GenomeView({ pane }: { pane: Pane }) {
     let live = true
     const t = setTimeout(() => {
       for (const k of ivKeys) {
-        fetchIntervals(ds.id, k, queryRegion(locus))
+        const isOverlay = !!(ds.intervals ?? []).find((x) => x.key === k)?.overlay
+        fetchIntervals(ds.id, k, queryRegion(locus), { rev: isOverlay ? overlayRev : null })
           .then((tab) => live && setIntervals((m) => ({ ...m, [k]: tab })))
           .catch(() => undefined)
       }
@@ -437,7 +435,7 @@ export function GenomeView({ pane }: { pane: Pane }) {
       clearTimeout(t)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ds?.id, ivKey, regionKey(locus)])
+  }, [ds?.id, ivKey, regionKey(locus), overlayRev])
   // cluster rows: one request per (table, cells, size bounds, lanes the row holds); none in the whole-genome view
   const clusterReq = (r: GenomeRow, sc: Scope, h: number) => `${r.key}|${scopeKey(sc)}|${r.minSize ?? 2}|${r.maxSize ?? ''}|${clusterLanes(h)}`
   const clusterReqs = useMemo(() => {
@@ -591,6 +589,8 @@ export function GenomeView({ pane }: { pane: Pane }) {
               )}
               {r.kind === 'track' && (
                 <TrackRow
+                  paneId={pane.id}
+                  datasetId={ds.id}
                   row={r}
                   height={heights[i]}
                   width={W}
@@ -886,6 +886,7 @@ function MatrixRow({
 }) {
   const { ref, style } = useRowCanvas(width, height)
   const pal = useTheme()
+  const annotations = useEffectiveAnnotations(ds.id)
   const map = (ds.contact_maps ?? []).find((m) => m.key === row.source)
   const isDist = row.source === 'distance'
   // 3-D distances are per chromosome: none in the whole-genome view
@@ -911,6 +912,7 @@ function MatrixRow({
   const margin = shape === 'window' && locus.chrom !== GENOME ? Math.ceil(windowMargin(geom)) : 0
   const region = margin ? { chrom: locus.chrom, start: Math.max(0, Math.round(locus.start - margin)), end: Math.round(locus.end + margin) } : queryRegion(locus)
 
+  const overlayRev = map?.overlay ? (ds.overlay_revision ?? 0) : 0
   useEffect(() => {
     if (!valid || waiting) {
       setMat(null)
@@ -918,12 +920,12 @@ function MatrixRow({
       return
     }
     const ratioTo = needsCell ? (row.ratioTo ?? null) : null
-    const key = [ds.id, row.source, regionKey(locus), margin, row.resolution ?? '', row.balance ? 1 : 0, cell ?? '', groupRef ?? '', stat, row.threshold ?? '', ratioTo ?? '', row.smooth ?? ''].join('|')
+    const key = [ds.id, row.source, regionKey(locus), margin, row.resolution ?? '', row.balance ? 1 : 0, cell ?? '', groupRef ?? '', stat, row.threshold ?? '', ratioTo ?? '', row.smooth ?? '', overlayRev].join('|')
     let live = true
     const load = () =>
       isDist
         ? fetchDistance(ds.id, region, { cellId: cell, group: groupRef, stat, threshold: row.threshold ?? null })
-        : fetchContacts(ds.id, row.source!, region, { resolution: row.resolution ?? null, balance: row.balance ?? false, cell, group: groupRef, ratioTo, smooth: row.smooth ?? null })
+        : fetchContacts(ds.id, row.source!, region, { resolution: row.resolution ?? null, balance: row.balance ?? false, cell, group: groupRef, ratioTo, smooth: row.smooth ?? null, rev: map?.overlay ? overlayRev : null })
     // cached → at once; else debounced (pan / zoom move the locus continuously)
     const t = setTimeout(
       () => {
@@ -933,18 +935,18 @@ function MatrixRow({
           .catch((e: Error) => live && (setMat(null), setError(e.message))) // no stale map under the message
           .finally(() => live && setLoading(false))
       },
-      matrixCache.has(key) || !loadedOnce.current ? 0 : 200,
+      hasCachedMatrix(key) || !loadedOnce.current ? 0 : 200,
     )
     return () => {
       live = false
       clearTimeout(t)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ds.id, row.source, regionKey(locus), margin, row.resolution, row.balance, cell, groupRef, stat, row.threshold, row.ratioTo, row.smooth, valid, waiting])
+  }, [ds.id, row.source, regionKey(locus), margin, row.resolution, row.balance, cell, groupRef, stat, row.threshold, row.ratioTo, row.smooth, valid, waiting, overlayRev])
 
   // a stale matrix of another chromosome must not be drawn on this axis
   const shown = mat && mat.header.chrom === locus.chrom && !waiting && valid ? mat : null
-  const cscale = useMatrixScale(shown, row.color, `${paneId}:${row.id}`)
+  const cscale = useMatrixScale(shown, row.color, `${paneId}:${row.id}`, row.scaleGroup)
   const colors = cscale.pixels
   const title = isDist ? `3-D distance · ${STAT_LABEL[stat]}` : map ? map.label || map.key : `unknown source “${row.source}”`
   const cellsNote = shown?.header.n_cells ? `${shown.header.n_cells} cells` : null
@@ -991,6 +993,40 @@ function MatrixRow({
         g.stroke()
       }
       g.setLineDash([])
+    }
+    // cross-scale visual annotations & triage preview on triangle / window / square matrix rows
+    if (annotations.length) {
+      for (const ann of annotations) {
+        const poly = projectAnnotationToGenomeMatrixRow(ann, locus, width, height, geom, shape, layout)
+        if (!poly) continue
+        g.save()
+        g.beginPath()
+        poly.forEach(([px, py], kIdx) => (kIdx === 0 ? g.moveTo(px, py) : g.lineTo(px, py)))
+        g.closePath()
+        g.globalAlpha = 0.16
+        g.fillStyle = ann.color
+        g.fill()
+        g.globalAlpha = 0.95
+        g.strokeStyle = ann.color
+        g.lineWidth = ann.id === '__triage_preview__' ? 2.1 : 1.7
+        g.setLineDash(ann.author === 'agent' ? [4, 3] : [])
+        g.stroke()
+        g.setLineDash([])
+        g.font = '600 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+        g.textAlign = 'center'
+        g.textBaseline = 'middle'
+        const cx = poly.reduce((acc, p) => acc + p[0], 0) / poly.length
+        const cy = Math.max(10, Math.min(height - 10, (row.flip ? Math.max(...poly.map((p) => p[1])) + 10 : Math.min(...poly.map((p) => p[1])) - 10)))
+        const tw = g.measureText(ann.label).width
+        const lx = Math.max(tw / 2 + 4, Math.min(width - tw / 2 - 4, cx))
+        g.globalAlpha = 0.82
+        g.fillStyle = pal.viewportBg
+        g.fillRect(lx - tw / 2 - 3, cy - 7, tw + 6, 14)
+        g.globalAlpha = 1
+        g.fillStyle = ann.color
+        g.fillText(ann.label, lx, cy)
+        g.restore()
+      }
     }
     // label + colour bar in the empty corner (top for ▲, bottom for ▼); over the map (window,
     // square) on a translucent backing
@@ -1067,7 +1103,7 @@ function MatrixRow({
       g.fillText('loading…', width / 2, height / 2)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shown, colors, width, height, locus, k, row.flip, maxDist, shape, guides, title, note, error, waiting, valid, loading, group, groupRef, pal, cscale.lo, cscale.hi, cscale.cs, epoch])
+  }, [shown, colors, width, height, locus, k, row.flip, maxDist, shape, guides, title, note, error, waiting, valid, loading, group, groupRef, pal, cscale.lo, cscale.hi, cscale.cs, epoch, annotations])
 
   useRegister(register, row.id, (x, y) => {
     if (!shown) return null
@@ -1091,6 +1127,8 @@ function MatrixRow({
 
 /** One spot track as a bar plot (diverging colours for signed values). */
 function TrackRow({
+  paneId,
+  datasetId,
   row,
   height,
   width,
@@ -1101,6 +1139,8 @@ function TrackRow({
   layout,
   register,
 }: {
+  paneId: string
+  datasetId: string
   row: GenomeRow
   height: number
   width: number
@@ -1115,9 +1155,57 @@ function TrackRow({
 }) {
   const { ref, style } = useRowCanvas(width, height)
   const pal = useTheme()
+  const annotations = useEffectiveAnnotations(datasetId)
+  const scaleEntries = useStore((s) => s.scaleEntries)
+  const setScaleEntry = useStore((s) => s.setScaleEntry)
+  const setPaneDiagnostic = useStore((s) => s.setPaneDiagnostic)
   const name = row.track ?? ''
   const vals = data?.chrom === locus.chrom ? data.values[name] : undefined
   const epoch = useCaptureEpoch((s) => s.epoch)
+  const autoKey = `${paneId}:${row.id}`
+  const sg = row.scaleGroup?.trim() || null
+  const ownTrack = useMemo(() => (vals ? trackRange(vals) : null), [vals])
+  useEffect(() => {
+    if (!sg || !ownTrack) {
+      setScaleEntry(autoKey, null)
+      return
+    }
+    setScaleEntry(autoKey, {
+      id: autoKey,
+      datasetId,
+      family: 'track',
+      scaleGroup: sg,
+      range: [ownTrack.lo, ownTrack.hi],
+      diverging: ownTrack.diverging,
+    })
+  }, [sg, ownTrack, autoKey, datasetId, setScaleEntry])
+  useEffect(() => {
+    return () => {
+      setScaleEntry(autoKey, null)
+      setPaneDiagnostic(autoKey, null)
+    }
+  }, [autoKey, setScaleEntry, setPaneDiagnostic])
+  const jointTrack = useMemo(() => {
+    if (!ownTrack) return null
+    const [lo, hi] = jointScaleRange(scaleEntries, autoKey, [ownTrack.lo, ownTrack.hi], sg, datasetId, 'track', ownTrack.diverging)
+    return { lo, hi, diverging: ownTrack.diverging || (lo < 0 && hi > 0) }
+  }, [ownTrack, scaleEntries, autoKey, sg, datasetId])
+  useEffect(() => {
+    if (!vals || !jointTrack) {
+      setPaneDiagnostic(autoKey, null)
+      return
+    }
+    const stats = computeValueDiagnostics(vals, [jointTrack.lo, jointTrack.hi])
+    setPaneDiagnostic(autoKey, {
+      id: autoKey,
+      paneId,
+      kind: 'track',
+      min: jointTrack.lo,
+      max: jointTrack.hi,
+      scaleGroup: sg,
+      ...stats,
+    })
+  }, [vals, jointTrack, autoKey, paneId, sg, setPaneDiagnostic])
   useEffect(() => {
     const cv = ref.current
     if (!cv) return
@@ -1127,8 +1215,8 @@ function TrackRow({
     g.fillStyle = pal.rowBg
     g.fillRect(0, 0, width, height - 1)
     g.font = CHART.font
-    if (vals && data) {
-      const { lo, hi, diverging } = trackRange(vals)
+    if (vals && data && jointTrack) {
+      const { lo, hi, diverging } = jointTrack
       const base = height - 3
       const Y = (v: number) => base - ((v - lo) / (hi - lo || 1)) * Math.max(4, height - 16)
       const zero = Y(0)
@@ -1167,7 +1255,42 @@ function TrackRow({
     }
     g.fillStyle = CHART.muted
     g.fillText(label, x, 2)
-  }, [vals, data, width, height, locus, name, label, color, pal, epoch]) // eslint-disable-line react-hooks/exhaustive-deps
+    if (annotations.length) {
+      for (const ann of annotations) {
+        const spans = [
+          toAxisSpan(ann.chrom, ann.start, ann.end, locus.chrom, layout),
+          ann.start2 !== null && ann.start2 !== undefined ? toAxisSpan(ann.chrom2 ?? ann.chrom, ann.start2, ann.end2, locus.chrom, layout) : null,
+        ].filter((s): s is [number, number] => !!s)
+        if (!spans.length) continue
+        g.save()
+        spans.forEach(([b0, b1], idx) => {
+          const sx0 = X(b0)
+          const sx1 = X(b1)
+          if (sx1 < 0 || sx0 > width) return
+          const bw = Math.max(3, sx1 - sx0)
+          g.globalAlpha = 0.14
+          g.fillStyle = ann.color
+          g.fillRect(sx0, 0, bw, height - 1)
+          g.globalAlpha = 0.85
+          g.strokeStyle = ann.color
+          g.lineWidth = 1.2
+          g.beginPath()
+          g.moveTo(sx0 + 0.5, 0)
+          g.lineTo(sx0 + 0.5, height - 1)
+          g.stroke()
+          if (idx === 0) {
+            g.font = '600 10px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+            g.textAlign = 'left'
+            g.textBaseline = 'bottom'
+            g.globalAlpha = 1
+            g.fillStyle = ann.color
+            g.fillText(ann.label, Math.max(4, Math.min(width - 60, sx0 + 3)), height - 2)
+          }
+        })
+        g.restore()
+      }
+    }
+  }, [vals, data, jointTrack, width, height, locus, name, label, color, pal, epoch, annotations]) // eslint-disable-line react-hooks/exhaustive-deps
   useRegister(register, row.id, (x) => {
     if (!vals || !data) return null
     const bp = locus.start + (x / width) * (locus.end - locus.start)

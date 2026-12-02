@@ -15,6 +15,7 @@ import { ScopePicker } from './ScopePicker'
 import { setPaneScope, layerInPane } from '../workspace'
 import { StyleSection } from './PropertiesPanel'
 import { StatsControls } from './StatsView'
+import { CustomControls } from './CustomView'
 
 /** What the active dataset offers, as plain facts for the section helpers. */
 export function useDatasetFacts(): DatasetFacts | null {
@@ -98,6 +99,12 @@ export function Inspector() {
         <section className="insp-controls">
           <h2>Chart</h2>
           <StatsControls pane={pane} />
+        </section>
+      )}
+      {sections.has('custom') && (
+        <section className="insp-controls">
+          <h2>Custom</h2>
+          <CustomControls pane={pane} />
         </section>
       )}
     </aside>

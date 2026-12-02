@@ -1,6 +1,6 @@
 import { WAKE_HINT, useActivity } from './activity'
 import { decodeMatrix, tileLoci, type MatrixData } from './matrix'
-import type { AtlasResponse, CellDetails, CellPage, CellValues, ClusterWindow, DatasetSummary, Embedding, FileListing, FilePlace, Geometry, GeometryHeader, IntervalTable, LayerFilter, PointSet, PointSetPayload, PsStats, RgStats, ScalingStats, SpatialPoints, StoreNode, TracePage, TrackData } from './types'
+import type { ArtifactRecord, AtlasResponse, CellDetails, CellPage, CellValues, ClusterWindow, DatasetSummary, Embedding, FileListing, FilePlace, Geometry, GeometryHeader, IntervalTable, LayerFilter, OverlayInfo, PointSet, PointSetPayload, PsStats, RgStats, ScalingStats, SpatialPoints, StoreNode, TracePage, TrackData } from './types'
 
 async function fetchChecked(url: string, init?: RequestInit): Promise<Response> {
   const act = useActivity.getState()
@@ -278,15 +278,15 @@ export async function fetchTracks(
   id: string,
   names: string[],
   r: RegionQuery,
-  opts: { cellId?: string | null; agg?: string; group?: string | null } = {},
+  opts: { cellId?: string | null; agg?: string; group?: string | null; rev?: number | null } = {},
 ): Promise<TrackData> {
   const group = await groupParam(id, opts.group)
-  const q = query({ names: names.join(','), chrom: r.chrom, start: r.start, end: r.end, cell_id: opts.cellId, agg: opts.agg, group })
+  const q = query({ names: names.join(','), chrom: r.chrom, start: r.start, end: r.end, cell_id: opts.cellId, agg: opts.agg, group, rev: opts.rev })
   return (await request(`${ds(id)}/tracks${q}`)).json()
 }
 
-export async function fetchIntervals(id: string, key: string, r: RegionQuery): Promise<IntervalTable> {
-  return (await request(`${ds(id)}/intervals/${encodeURIComponent(key)}${query({ chrom: r.chrom, start: r.start, end: r.end })}`)).json()
+export async function fetchIntervals(id: string, key: string, r: RegionQuery, opts: { rev?: number | null } = {}): Promise<IntervalTable> {
+  return (await request(`${ds(id)}/intervals/${encodeURIComponent(key)}${query({ chrom: r.chrom, start: r.start, end: r.end, rev: opts.rev })}`)).json()
 }
 
 /** The clusters with fragments in a window: of one cell, a group's cells or all; size bounds on all fragments. */
@@ -304,12 +304,49 @@ export async function fetchContacts(
   id: string,
   key: string,
   r: RegionQuery,
-  opts: { resolution?: number | null; balance?: boolean; cell?: string | null; group?: string | null; ratioTo?: string | null; smooth?: number | null } = {},
+  opts: { resolution?: number | null; balance?: boolean; cell?: string | null; group?: string | null; ratioTo?: string | null; smooth?: number | null; rev?: number | null } = {},
 ): Promise<MatrixData> {
   const group = await groupParam(id, opts.group)
   const ratio_to = opts.ratioTo ? await groupParam(id, opts.ratioTo) : null
-  const q = query({ chrom: r.chrom, start: r.start, end: r.end, resolution: opts.resolution, balance: opts.balance ? 'true' : 'false', cell: opts.cell, group, ratio_to, smooth: ratio_to ? (opts.smooth ?? 3) : null })
+  const q = query({ chrom: r.chrom, start: r.start, end: r.end, resolution: opts.resolution, balance: opts.balance ? 'true' : 'false', cell: opts.cell, group, ratio_to, smooth: ratio_to ? (opts.smooth ?? 3) : null, rev: opts.rev })
   return decodeMatrix(await (await request(`${ds(id)}/contacts/${encodeURIComponent(key)}${q}`)).arrayBuffer())
+}
+
+export async function listOverlays(id: string): Promise<OverlayInfo[]> {
+  return (await request(`${ds(id)}/overlays`)).json()
+}
+
+export async function postOverlay(id: string, payload: Record<string, unknown>): Promise<{ overlay: OverlayInfo; evicted: { kind: string; key: string }[]; summary: DatasetSummary }> {
+  const res = await request(`${ds(id)}/overlays`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  return res.json()
+}
+
+export async function deleteOverlay(id: string, key: string, kind?: string): Promise<{ removed: { kind: string; key: string }[]; summary: DatasetSummary }> {
+  const q = kind ? query({ kind }) : ''
+  const res = await request(`${ds(id)}/overlays/${encodeURIComponent(key)}${q}`, { method: 'DELETE' })
+  return res.json()
+}
+
+export async function postArtifact(id: string, payload: { id?: string; title?: string | null; spec: Record<string, unknown> }): Promise<ArtifactRecord> {
+  const res = await request(`${ds(id)}/artifacts`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  return res.json()
+}
+
+export async function fetchArtifact(id: string, artifactId: string): Promise<ArtifactRecord> {
+  return (await request(`${ds(id)}/artifacts/${encodeURIComponent(artifactId)}`)).json()
+}
+
+export async function deleteArtifact(id: string, artifactId: string): Promise<{ removed: string }> {
+  const res = await request(`${ds(id)}/artifacts/${encodeURIComponent(artifactId)}`, { method: 'DELETE' })
+  return res.json()
 }
 
 export async function fetchDistance(

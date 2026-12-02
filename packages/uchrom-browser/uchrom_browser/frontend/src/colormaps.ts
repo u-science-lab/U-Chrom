@@ -175,9 +175,15 @@ export function autoRange(data: ArrayLike<number>, kind: MatrixKind, diverging =
     hi = quantileOf(data, 0.99)
   }
   if (!Number.isFinite(lo)) lo = 0
-  if (!Number.isFinite(hi) || hi <= lo) hi = lo + 1
-  if (diverging && lo < 0 && hi > 0) {
-    const m = Math.max(-lo, hi)
+  if (!Number.isFinite(hi) || hi <= lo) {
+    if (diverging && kind === 'ratio' && Number.isFinite(lo) && lo !== 0) {
+      const m = Math.abs(lo)
+      return [-m, m]
+    }
+    hi = lo + 1
+  }
+  if (diverging && ((lo < 0 && hi > 0) || (kind === 'ratio' && (lo !== 0 || hi !== 0)))) {
+    const m = Math.max(Math.abs(lo), Math.abs(hi))
     return [-m, m]
   }
   return [lo, hi]

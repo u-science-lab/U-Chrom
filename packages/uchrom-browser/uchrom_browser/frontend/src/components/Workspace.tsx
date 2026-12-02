@@ -35,6 +35,7 @@ import { savePane, type CaptureFormat } from '../capture'
 import { StatsView } from './StatsView'
 import { RegionPicker, SpatialView } from './SpatialView'
 import { Viewport } from './Viewport'
+import { CustomView } from './CustomView'
 
 const TYPE_LABEL = PANE_LABEL
 /** What each view shows (menu descriptions). */
@@ -45,8 +46,9 @@ const MENU_HINT: Record<PaneType, string> = {
   genome: 'contact maps, distances and tracks along a locus',
   matrix: 'contact or distance matrix of a locus',
   stats: 'distributions and per-cell statistics',
+  custom: 'Vega-Lite plots, image comparison, or sandbox views',
 }
-const MENU_ICON: Record<PaneType, string> = { '3d': '◈', spatial: '▦', embedding: '⁘', genome: '≋', matrix: '▤', stats: '▥' }
+const MENU_ICON: Record<PaneType, string> = { '3d': '◈', spatial: '▦', embedding: '⁘', genome: '≋', matrix: '▤', stats: '▥', custom: '✦' }
 
 /** What the active dataset offers, for the default views and the view menus. */
 function useDataKind(): DataKind {
@@ -68,7 +70,7 @@ function useDataKind(): DataKind {
  * type is checked (and kept listed, marked, if the data lacks it).
  */
 function ViewMenu({ current, onPick }: { current?: PaneType; onPick(t: PaneType): void }) {
-  const supported = supportedPaneTypes(useDataKind())
+  const supported = [...supportedPaneTypes(useDataKind()), 'custom' as PaneType]
   const types = current && !supported.includes(current) ? [...supported, current] : supported
   return (
     <ul className="view-menu" role="menu">
@@ -270,7 +272,8 @@ export function Workspace() {
   const setWorkspace = useStore((s) => s.setWorkspace)
   const ensureDefault = useStore((s) => s.ensureDefaultWorkspace)
   const datasetId = useStore((s) => s.activeDatasetId)
-  const ds = useStore((s) => s.datasets.find((d) => d.id === s.activeDatasetId))
+  const datasets = useStore((s) => s.datasets)
+  const ds = datasets.find((d) => d.id === datasetId)
   const kind = useDataKind()
   const { hasEmbeddings, hasCoords, hasTracks, hasContactMaps, hasSpatial, manyCells, fewCells } = kind
   const resetWorkspace = useStore((s) => s.resetWorkspace)
@@ -281,8 +284,10 @@ export function Workspace() {
   const panesRef = useRef<HTMLDivElement>(null)
 
   // Each dataset has its own layout: switching restores the one arranged for it, else the
-  // default for its data (which follows the data until the user arranges views).
-  const owner = ds?.name ?? null
+  // default for its data (which follows the data until the user arranges views). Disambiguate
+  // distinct datasets that share a display name so inline specs never cross dataset boundaries.
+  const sameNameCount = ds ? datasets.filter((d) => d.name === ds.name).length : 0
+  const owner = ds ? (sameNameCount > 1 ? `${ds.name}::${ds.id}` : ds.name) : null
   useEffect(() => {
     if (datasetId && owner)
       ensureDefault({ hasEmbeddings, hasCoords, hasTracks, hasContactMaps, hasSpatial, manyCells, fewCells }, owner)
@@ -301,10 +306,10 @@ export function Workspace() {
   const wsOwner = useStore((s) => s.workspaceOwner)
   const layers = useStore((s) => s.layers)
   useEffect(() => {
-    if (!ds || wsOwner !== ds.name) return
+    if (!ds || wsOwner !== owner) return
     const ids = new Set(ws.panes.map((p) => p.id))
     for (const l of layers) if (l.datasetId === ds.id && l.paneId && !ids.has(l.paneId)) useStore.getState().removeLayer(l.id)
-  }, [ws.panes, layers, ds, wsOwner])
+  }, [ws.panes, layers, ds, wsOwner, owner])
 
   // Group scopes the active dataset doesn't know (another dataset's lasso group) are dropped.
   const fields = ds?.cell_fields
@@ -556,6 +561,7 @@ function PaneBox({
         {pane.type === 'genome' && <GenomeView pane={pane} />}
         {pane.type === 'matrix' && <MatrixView pane={pane} />}
         {pane.type === 'stats' && <StatsView pane={pane} />}
+        {pane.type === 'custom' && <CustomView pane={pane} />}
       </div>
     </section>
   )

@@ -8,7 +8,13 @@ import { applyTheme, loadThemeChoice, resolveTheme, saveThemeChoice, systemPrefe
 import { isPointPick } from './types'
 import type { Locus } from './genome'
 import { addPinnedPane, addTracePane, defaultWorkspace, FEW_CELLS, dropGroupScope, followsNewDefault, paneSignature, parseWorkspaces, type DataKind, type WorkspaceState } from './workspace'
+import { assertJsonSize, parseCustomState, type CustomViewSpec } from './customSpec'
+import { MAX_ANNOTATIONS_PER_DATASET, normalizeAnnotationInput, type VisualAnnotation } from './annotations'
+import type { ActiveInterrupt } from './triage'
+import type { RowDiagnostic, ScaleEntry } from './scaleGroup'
 import type { CellField, CellInfo, CellValue, ColorMode, DatasetSummary, Geometry, Layer, LayerFilter, LayerStyle, PickInfo, PointSet } from './types'
+
+export const EMPTY_ANNOTATIONS: readonly VisualAnnotation[] = []
 
 let nextId = 1
 const newId = () => `L${nextId++}`
@@ -114,6 +120,46 @@ const autoFocused = new Set<string>()
 
 /** Key of a cached cell-field vector. */
 export const fieldKey = (datasetId: string, field: string) => `${datasetId}\u0000${field}`
+/** Key of a dataset-scoped custom view spec cache entry. */
+export const customSpecKey = (datasetId: string, key: string) => `${datasetId}\u0000${key}`
+
+let nextFieldEpoch = 1
+let globalMinEpoch = 0
+const fieldLoadEpochs = new Map<string, number>()
+const datasetMinEpoch = new Map<string, number>()
+function setDatasetMinEpoch(dsId: string, floor: number): void {
+  const prev = datasetMinEpoch.get(dsId) ?? 0
+  if (floor <= prev) return
+  datasetMinEpoch.delete(dsId)
+  datasetMinEpoch.set(dsId, floor)
+  while (datasetMinEpoch.size > 256) {
+    const oldest = datasetMinEpoch.entries().next().value
+    if (!oldest) break
+    globalMinEpoch = Math.max(globalMinEpoch, oldest[1])
+    datasetMinEpoch.delete(oldest[0])
+  }
+}
+/** Monotonic invalidation epoch for a `<datasetId>\0<field>` fetch key. */
+export function getFieldLoadEpoch(key: string): number {
+  const sep = key.indexOf('\u0000')
+  const dsId = sep >= 0 ? key.slice(0, sep) : key
+  return Math.max(fieldLoadEpochs.get(key) ?? 0, datasetMinEpoch.get(dsId) ?? 0, globalMinEpoch)
+}
+/** Bump invalidation epoch so older in-flight field fetches are discarded on arrival. */
+export function bumpFieldLoadEpoch(key: string): void {
+  const next = nextFieldEpoch++
+  fieldLoadEpochs.delete(key)
+  fieldLoadEpochs.set(key, next)
+  while (fieldLoadEpochs.size > 2000) {
+    const oldest = fieldLoadEpochs.entries().next().value
+    if (!oldest) break
+    const [oldKey, oldEpoch] = oldest
+    const sep = oldKey.indexOf('\u0000')
+    const dsId = sep >= 0 ? oldKey.slice(0, sep) : oldKey
+    setDatasetMinEpoch(dsId, oldEpoch)
+    fieldLoadEpochs.delete(oldKey)
+  }
+}
 
 const WS_KEY = 'uchrom.browser.workspaces'
 const LEGACY_WS_KEY = 'uchrom.browser.workspace' // one layout for every dataset (before per-dataset layouts)
@@ -241,8 +287,8 @@ export interface AppState {
   savedGroups: Record<string, SavedGroup[]>
   /** focus a group (null = none); clears the focused cell */
   focusGroup(ref: GroupRef | null): void
-  /** set the lasso selection and focus it (null clears it) */
-  setSelection(sel: Selection | null): void
+  /** set the lasso selection and focus it (null clears it); optional `datasetId` prevents async cross-dataset races */
+  setSelection(sel: Selection | null, datasetId?: string): void
   /** save the current selection as a named group (keeps its id) */
   saveSelection(name?: string): void
   renameSavedGroup(id: string, name: string): void
@@ -259,6 +305,37 @@ export interface AppState {
   /** automatic colour range of each drawn matrix (key: pane id or pane:row) — inspector placeholders */
   matrixAuto: Record<string, [number, number]>
   setMatrixAuto(key: string, range: [number, number]): void
+  /** mounted scale-group entries across matrix/track rows & panes */
+  scaleEntries: Record<string, ScaleEntry>
+  setScaleEntry(key: string, entry: ScaleEntry | null): void
+  /** per-row / per-pane render diagnostics (effective range, nan/clip fractions) */
+  paneDiagnostics: Record<string, RowDiagnostic>
+  setPaneDiagnostic(key: string, diag: RowDiagnostic | null): void
+  /** in-memory custom view specs keyed by `<datasetId>\u0000<paneId|artifactId>` (never persisted in localStorage when large) */
+  customSpecs: Record<string, CustomViewSpec>
+  setCustomSpec(key: string, spec: CustomViewSpec | null, datasetId?: string): void
+  /** dataset id -> pane id -> workbench state */
+  customState: Record<string, Record<string, Record<string, unknown>>>
+  setCustomState(paneId: string, patch: Record<string, unknown>, opts?: { replace?: boolean; datasetId?: string }): void
+  clearCustomState(paneId: string, datasetId?: string): void
+  /** update a dataset summary in place and evict cached overlay cell_field vectors */
+  refreshDataset(summary: DatasetSummary): void
+  /** per-dataset bidirectional visual annotations */
+  annotations: Record<string, VisualAnnotation[]>
+  addAnnotation(datasetId: string, raw: Record<string, unknown>): VisualAnnotation
+  updateAnnotationNote(datasetId: string, id: string, note: string | null): boolean
+  removeAnnotation(datasetId: string, id?: string | null, clearAll?: boolean): number
+  /** active HITL pause (Visual Triage Queue or Interactive QC Gate) */
+  activeInterrupt: ActiveInterrupt | null
+  setActiveInterrupt(intr: ActiveInterrupt | null): void
+  clearActiveInterrupt(expectedId?: string): void
+  triageIndex: number
+  setTriageIndex(idx: number): void
+}
+
+/** Visual annotations of the active dataset (stable empty array when none). */
+export function activeAnnotations(s: Pick<AppState, 'annotations' | 'activeDatasetId'>): readonly VisualAnnotation[] {
+  return (s.activeDatasetId && s.annotations[s.activeDatasetId]) || EMPTY_ANNOTATIONS
 }
 
 /** Saved groups of the active dataset. */
@@ -364,9 +441,30 @@ export const useStore = create<AppState>((set, get) => {
     const s = get()
     const layers = s.layers.filter((l) => l.datasetId !== id)
     const datasets = s.datasets.filter((d) => d.id !== id)
+    const annotations = { ...s.annotations }
+    delete annotations[id]
+    const customState = { ...s.customState }
+    delete customState[id]
+    const specPrefix = `${id}\u0000`
+    const customSpecs = { ...s.customSpecs }
+    for (const k of Object.keys(customSpecs)) {
+      if (k.startsWith(specPrefix)) delete customSpecs[k]
+    }
+    const cellValues = { ...s.cellValues }
+    for (const k of Object.keys(cellValues)) {
+      if (k.startsWith(specPrefix)) delete cellValues[k]
+    }
+    setDatasetMinEpoch(id, nextFieldEpoch++)
+    for (const k of [...fieldLoadEpochs.keys()]) {
+      if (k.startsWith(specPrefix)) fieldLoadEpochs.delete(k)
+    }
     set({
       datasets,
       layers,
+      annotations,
+      customState,
+      customSpecs,
+      cellValues,
       activeDatasetId: s.activeDatasetId === id ? (datasets[0]?.id ?? null) : s.activeDatasetId,
       selectedLayerId: layers.some((l) => l.id === s.selectedLayerId) ? s.selectedLayerId : null,
       pick: null,
@@ -488,18 +586,61 @@ export const useStore = create<AppState>((set, get) => {
     const savedWorkspaces = { ...s.savedWorkspaces }
     if (s.workspaceOwner) delete savedWorkspaces[s.workspaceOwner]
     saveWorkspaces(savedWorkspaces)
-    set({ workspace: defaultWorkspace(kind), workspaceTouched: false, savedWorkspaces })
+    const nextWs = defaultWorkspace(kind)
+    const customState = { ...s.customState }
+    const customSpecs = { ...s.customSpecs }
+    const datasetId = s.activeDatasetId
+    if (datasetId) {
+      delete customState[datasetId]
+      const prefix = `${datasetId}\u0000`
+      for (const key of Object.keys(customSpecs)) {
+        if (key.startsWith(prefix)) delete customSpecs[key]
+      }
+      for (const pane of s.workspace.panes) delete customSpecs[pane.id]
+    }
+    set({
+      workspace: nextWs,
+      workspaceTouched: false,
+      savedWorkspaces,
+      ...(datasetId ? { customState, customSpecs } : {}),
+    })
   },
   setWorkspace(update) {
     const s = get()
     const workspace = update(s.workspace)
     if (workspace === s.workspace) return
+    const nextCustomIds = new Set(workspace.panes.filter((pane) => pane.type === 'custom').map((pane) => pane.id))
+    const removedIds = s.workspace.panes.map((pane) => pane.id).filter((id) => !nextCustomIds.has(id))
+    const remainingArtifacts = new Set(
+      workspace.panes.filter((pane) => pane.type === 'custom' && pane.artifactId).map((pane) => pane.artifactId!),
+    )
+    const removedArtifacts = s.workspace.panes
+      .map((pane) => pane.artifactId)
+      .filter((artId): artId is string => !!artId && !remainingArtifacts.has(artId))
+    const customState = { ...s.customState }
+    const customSpecs = { ...s.customSpecs }
+    const pruned = removedIds.length > 0 || removedArtifacts.length > 0
+    if (pruned) {
+      const datasetId = s.activeDatasetId
+      if (datasetId && customState[datasetId]) {
+        customState[datasetId] = { ...customState[datasetId] }
+        for (const id of removedIds) delete customState[datasetId][id]
+      }
+      for (const id of removedIds) {
+        if (datasetId) delete customSpecs[customSpecKey(datasetId, id)]
+        delete customSpecs[id]
+      }
+      for (const artId of removedArtifacts) {
+        if (datasetId) delete customSpecs[customSpecKey(datasetId, artId)]
+        delete customSpecs[artId]
+      }
+    }
     if (!s.workspaceOwner) {
-      set({ workspace, workspaceTouched: true })
+      set({ workspace, workspaceTouched: true, ...(pruned ? { customState, customSpecs } : {}) })
       return
     }
     const savedWorkspaces = { ...s.savedWorkspaces, [s.workspaceOwner]: workspace }
-    set({ workspace, workspaceTouched: true, savedWorkspaces })
+    set({ workspace, workspaceTouched: true, savedWorkspaces, ...(pruned ? { customState, customSpecs } : {}) })
     saveWorkspaces(savedWorkspaces)
   },
   openCellView(cell) {
@@ -550,6 +691,178 @@ export const useStore = create<AppState>((set, get) => {
     if (cur && cur[0] === range[0] && cur[1] === range[1]) return
     set({ matrixAuto: { ...get().matrixAuto, [key]: range } })
   },
+  scaleEntries: {},
+  setScaleEntry(key, entry) {
+    const cur = get().scaleEntries
+    if (!entry) {
+      if (!(key in cur)) return
+      const next = { ...cur }
+      delete next[key]
+      set({ scaleEntries: next })
+      return
+    }
+    const prev = cur[key]
+    if (
+      prev &&
+      prev.datasetId === entry.datasetId &&
+      prev.family === entry.family &&
+      prev.scaleGroup === entry.scaleGroup &&
+      prev.diverging === entry.diverging &&
+      prev.range[0] === entry.range[0] &&
+      prev.range[1] === entry.range[1]
+    ) {
+      return
+    }
+    set({ scaleEntries: { ...cur, [key]: entry } })
+  },
+  paneDiagnostics: {},
+  setPaneDiagnostic(key, diag) {
+    const cur = get().paneDiagnostics
+    if (!diag) {
+      if (!(key in cur)) return
+      const next = { ...cur }
+      delete next[key]
+      set({ paneDiagnostics: next })
+      return
+    }
+    const prev = cur[key]
+    if (
+      prev &&
+      prev.min === diag.min &&
+      prev.max === diag.max &&
+      prev.cmap === diag.cmap &&
+      prev.log === diag.log &&
+      prev.scaleGroup === diag.scaleGroup &&
+      prev.nanFraction === diag.nanFraction &&
+      prev.clippedLowFraction === diag.clippedLowFraction &&
+      prev.clippedHighFraction === diag.clippedHighFraction
+    ) {
+      return
+    }
+    set({ paneDiagnostics: { ...cur, [key]: diag } })
+  },
+  customSpecs: {},
+  setCustomSpec(key, spec, datasetId = get().activeDatasetId ?? undefined) {
+    if (!datasetId) return
+    const scopedKey = customSpecKey(datasetId, key)
+    const cur = get().customSpecs
+    if (!spec) {
+      if (!(scopedKey in cur)) return
+      const next = { ...cur }
+      delete next[scopedKey]
+      set({ customSpecs: next })
+      return
+    }
+    set({ customSpecs: { ...cur, [scopedKey]: spec } })
+  },
+  customState: {},
+  setCustomState(paneId, patch, opts = {}) {
+    const validated = parseCustomState(patch)
+    const s = get()
+    const datasetId = opts.datasetId ?? s.activeDatasetId
+    if (!datasetId) throw new Error('no dataset is open')
+    const current = s.customState[datasetId]?.[paneId] ?? {}
+    const nextPane = opts.replace ? validated : { ...current, ...validated }
+    assertJsonSize(nextPane)
+    set({ customState: { ...s.customState, [datasetId]: { ...(s.customState[datasetId] ?? {}), [paneId]: nextPane } } })
+  },
+  clearCustomState(paneId, datasetId = get().activeDatasetId ?? undefined) {
+    if (!datasetId || !get().customState[datasetId]?.[paneId]) return
+    const byDataset = { ...get().customState[datasetId] }
+    delete byDataset[paneId]
+    set({ customState: { ...get().customState, [datasetId]: byDataset } })
+  },
+  annotations: {},
+  addAnnotation(datasetId, raw) {
+    const ann = normalizeAnnotationInput(raw, datasetId)
+    const cur = get().annotations[datasetId] ?? []
+    const existingIdx = cur.findIndex((a) => a.id === ann.id)
+    let next: VisualAnnotation[]
+    if (existingIdx >= 0) {
+      next = cur.map((a, i) => (i === existingIdx ? ann : a))
+    } else {
+      if (cur.length >= MAX_ANNOTATIONS_PER_DATASET) {
+        throw new Error(`maximum annotations per dataset (${MAX_ANNOTATIONS_PER_DATASET}) exceeded; remove old annotations first`)
+      }
+      next = [...cur, ann]
+    }
+    set({ annotations: { ...get().annotations, [datasetId]: next } })
+    return ann
+  },
+  updateAnnotationNote(datasetId, id, note) {
+    const cur = get().annotations[datasetId]
+    if (!cur) return false
+    const idx = cur.findIndex((a) => a.id === id)
+    if (idx < 0) return false
+    const clean = note && note.trim() ? note.trim().slice(0, 1000) : null
+    const next = cur.map((a, i) => (i === idx ? { ...a, note: clean } : a))
+    set({ annotations: { ...get().annotations, [datasetId]: next } })
+    return true
+  },
+  removeAnnotation(datasetId, id, clearAll = false) {
+    const cur = get().annotations[datasetId] ?? []
+    if (clearAll) {
+      if (!cur.length) return 0
+      set({ annotations: { ...get().annotations, [datasetId]: [] } })
+      return cur.length
+    }
+    if (!id) return 0
+    const next = cur.filter((a) => a.id !== id)
+    const removed = cur.length - next.length
+    if (removed > 0) set({ annotations: { ...get().annotations, [datasetId]: next } })
+    return removed
+  },
+  activeInterrupt: null,
+  setActiveInterrupt(intr) {
+    const cur = get().activeInterrupt
+    if (intr && cur && cur.id === intr.id) {
+      set({ activeInterrupt: intr })
+      return
+    }
+    set({ activeInterrupt: intr, ...(intr ? { triageIndex: 0 } : {}) })
+  },
+  clearActiveInterrupt(expectedId) {
+    const cur = get().activeInterrupt
+    if (!cur) return
+    if (expectedId !== undefined && cur.id !== expectedId) return
+    set({ activeInterrupt: null })
+  },
+  triageIndex: 0,
+  setTriageIndex(idx) {
+    set({ triageIndex: Math.max(0, Math.floor(idx)) })
+  },
+  refreshDataset(summary) {
+    const s = get()
+    const prevDs = s.datasets.find((d) => d.id === summary.id)
+    if (prevDs && (summary.overlay_revision ?? 0) < (prevDs.overlay_revision ?? 0)) return
+    const datasets = prevDs
+      ? s.datasets.map((d) => (d.id === summary.id ? summary : d))
+      : [...s.datasets, summary]
+    const prefix = `${summary.id}\u0000`
+    const overlayNames = new Set((summary.cell_fields ?? []).filter((f) => f.overlay).map((f) => f.name))
+    const allNames = new Set((summary.cell_fields ?? []).map((f) => f.name))
+    setDatasetMinEpoch(summary.id, nextFieldEpoch++)
+    for (const fname of overlayNames) bumpFieldLoadEpoch(fieldKey(summary.id, fname))
+    for (const f of prevDs?.cell_fields ?? []) {
+      if (f.overlay || !allNames.has(f.name)) bumpFieldLoadEpoch(fieldKey(summary.id, f.name))
+    }
+    for (const k of [...fieldLoadEpochs.keys()]) {
+      if (!k.startsWith(prefix)) continue
+      const fname = k.slice(prefix.length)
+      if (!overlayNames.has(fname) && !allNames.has(fname)) bumpFieldLoadEpoch(k)
+    }
+    const nextValues = { ...s.cellValues }
+    let changed = false
+    for (const k of Object.keys(nextValues)) {
+      if (!k.startsWith(prefix)) continue
+      const fname = k.slice(prefix.length)
+      if (overlayNames.has(fname) || !allNames.has(fname)) {
+        delete nextValues[k]
+        changed = true
+      }
+    }
+    set({ datasets, ...(changed ? { cellValues: nextValues } : {}) })
+  },
   refreshTheme() {
     set({ palette: applyTheme(resolveTheme(get().themeChoice, systemPrefersDark())) })
   },
@@ -559,11 +872,19 @@ export const useStore = create<AppState>((set, get) => {
     if (v.focusGroup === ref && v.focusCell === null) return
     patchView({ focusGroup: ref, focusCell: null }, { pick: null, flyToken: s.flyToken + 1 })
   },
-  setSelection(sel) {
+  setSelection(sel, datasetId) {
     const s = get()
-    const v = activeView(s)
+    const targetId = datasetId ?? s.activeDatasetId
+    if (!targetId) return
+    const v = s.views[targetId] ?? DEFAULT_VIEW
     const focusGroup = sel ? sel.id : v.focusGroup === v.selection?.id ? null : v.focusGroup
-    patchView({ selection: sel, focusGroup, focusCell: sel ? null : v.focusCell }, { pick: null, flyToken: s.flyToken + 1 })
+    set({
+      views: {
+        ...s.views,
+        [targetId]: { ...v, selection: sel, focusGroup, focusCell: sel ? null : v.focusCell },
+      },
+      ...(targetId === s.activeDatasetId ? { pick: null, flyToken: s.flyToken + 1 } : {}),
+    })
   },
   saveSelection(name) {
     const s = get()

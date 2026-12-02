@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { autoRange, cmap, cmapGradient, COLORMAPS, effectiveRange, resolveColorScale, type ColorScale, type ColorScaleSetting, type MatrixKind } from '../colormaps'
 import { hexToRgb, type RGB } from '../colors'
 import { matrixPixels, scaleFor, type MatrixData } from '../matrix'
+import { computeValueDiagnostics, jointScaleRange } from '../scaleGroup'
 import { fmtAxis } from '../stats'
 import { useStore } from '../store'
 import { useTheme } from '../useTheme'
@@ -19,12 +20,16 @@ export function ColorScaleControls({
   value,
   onChange,
   auto,
+  scaleGroup,
+  onScaleGroup,
 }: {
   kind: MatrixKind
   value: ColorScaleSetting | undefined
   onChange(next: ColorScaleSetting | undefined): void
   /** automatic range of the matrix on screen, if drawn */
   auto?: [number, number]
+  scaleGroup?: string | null
+  onScaleGroup?(group: string | null): void
 }) {
   const s = resolveColorScale(kind, value)
   const set = (patch: ColorScaleSetting) => {
@@ -68,6 +73,18 @@ export function ColorScaleControls({
           </button>
         )}
       </div>
+      {onScaleGroup && (
+        <div className="insp-line">
+          <span className="muted small">scale group</span>
+          <input
+            className="num range-input"
+            value={scaleGroup ?? ''}
+            placeholder="none"
+            title="Lock colour scale bounds with other views sharing the same group name"
+            onChange={(e) => onScaleGroup(e.target.value.trim() || null)}
+          />
+        </div>
+      )}
     </div>
   )
 }
@@ -102,19 +119,77 @@ function RangeInput({ value, placeholder, title, onCommit }: { value: number | n
  * published under `autoKey` for the inspector's placeholders), RGBA pixels
  * (missing values in the theme's colour) and the colour bar.
  */
-export function useMatrixScale(mat: MatrixData | null, setting: ColorScaleSetting | undefined, autoKey: string) {
+export function useMatrixScale(
+  mat: MatrixData | null,
+  setting: ColorScaleSetting | undefined,
+  autoKey: string,
+  scaleGroup?: string | null,
+) {
   const pal = useTheme()
+  const dsId = useStore((s) => s.activeDatasetId)
+  const scaleEntries = useStore((s) => s.scaleEntries)
+  const setScaleEntry = useStore((s) => s.setScaleEntry)
+  const setPaneDiagnostic = useStore((s) => s.setPaneDiagnostic)
   const kind: MatrixKind | null = mat ? scaleFor(mat.header.value) : null
   const settingKey = JSON.stringify(setting ?? null)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const cs = useMemo<ColorScale | null>(() => (kind ? resolveColorScale(kind, setting) : null), [kind, settingKey])
   const diverging = !!cs && !!COLORMAPS.find((c) => c.name === cs.cmap)?.diverging
-  const auto = useMemo<[number, number] | null>(() => (mat && kind ? autoRange(mat.data, kind, diverging) : null), [mat, kind, diverging])
+  const ownAuto = useMemo<[number, number] | null>(() => (mat && kind ? autoRange(mat.data, kind, diverging) : null), [mat, kind, diverging])
+  const sg = scaleGroup?.trim() || null
+
+  useEffect(() => {
+    if (!sg || !ownAuto) {
+      setScaleEntry(autoKey, null)
+      return
+    }
+    setScaleEntry(autoKey, {
+      id: autoKey,
+      datasetId: dsId,
+      family: 'matrix',
+      scaleGroup: sg,
+      range: ownAuto,
+      diverging,
+    })
+  }, [sg, ownAuto, autoKey, dsId, diverging, setScaleEntry])
+
+  useEffect(() => {
+    return () => {
+      setScaleEntry(autoKey, null)
+      setPaneDiagnostic(autoKey, null)
+    }
+  }, [autoKey, setScaleEntry, setPaneDiagnostic])
+
+  const auto = useMemo<[number, number] | null>(() => {
+    if (!ownAuto) return null
+    return jointScaleRange(scaleEntries, autoKey, ownAuto, sg, dsId, 'matrix', diverging)
+  }, [ownAuto, scaleEntries, autoKey, sg, dsId, diverging])
+
   const setAuto = useStore((s) => s.setMatrixAuto)
   useEffect(() => {
     if (auto) setAuto(autoKey, auto)
   }, [auto, autoKey, setAuto])
   const range: [number, number] = auto && cs ? effectiveRange(auto, cs) : [0, 1]
+
+  useEffect(() => {
+    if (!mat || !cs) {
+      setPaneDiagnostic(autoKey, null)
+      return
+    }
+    const paneId = autoKey.split(':', 1)[0]
+    const stats = computeValueDiagnostics(mat.data, range)
+    setPaneDiagnostic(autoKey, {
+      id: autoKey,
+      paneId,
+      kind: kind ?? 'contacts',
+      min: range[0],
+      max: range[1],
+      cmap: cs.cmap,
+      log: cs.log,
+      scaleGroup: sg,
+      ...stats,
+    })
+  }, [mat, cs, autoKey, kind, sg, range[0], range[1], setPaneDiagnostic]) // eslint-disable-line react-hooks/exhaustive-deps
   const missing = useMemo<RGB>(() => {
     try {
       return hexToRgb(pal.missing)

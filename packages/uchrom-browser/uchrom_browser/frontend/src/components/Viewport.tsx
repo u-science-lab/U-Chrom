@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
+import { resolve3dAnnotations, type VisualAnnotation } from '../annotations'
+import { useEffectiveAnnotations } from '../useAnnotations'
 import { TrackballControls } from 'three/examples/jsm/controls/TrackballControls.js'
 import { buildLayerObject, pointIndexOfHit, type BuiltLayer } from '../render/objects'
 import { splitForView } from '../render/bonds'
@@ -16,7 +18,7 @@ import { useFieldColors, type FieldColors } from '../useFieldColors'
 import { usePaneScope, useScopeCells } from '../useGroups'
 import type { ScopeSpec } from '../groups'
 import { isPointPick, type ColorMode, type Geometry, type Layer, type LayerStyle, type PointSet, type SegmentInfo } from '../types'
-import { registerRenderHook, registerVectorHook } from '../capture'
+import { registerCameraHook, registerRenderHook, registerVectorHook, type CameraPreset } from '../capture'
 import { sceneToSvg } from '../render/vector3d'
 import { palette } from '../theme'
 import { effectiveStyle, layerShownIn } from '../workspace'
@@ -40,6 +42,8 @@ interface Entry {
   parts: Part[]
   /** the layer's geometry as drawn: long bonds cut, chromosomes separated (all cells and chromosomes) */
   placed: Geometry
+  /** placed geometry further restricted to `paneTrace` when this pane is a single-trace view */
+  scopedPlaced: Geometry
 }
 
 interface Fly {
@@ -54,6 +58,7 @@ interface Three {
   camera: THREE.PerspectiveCamera
   controls: TrackballControls
   group: THREE.Group
+  annotationsGroup: THREE.Group
   entries: Map<string, Entry>
   highlight: THREE.Mesh
   hoverBox: THREE.Box3Helper
@@ -235,6 +240,7 @@ export function Viewport({ paneId = 'P1', resetKey = 0, scope: spec }: { paneId?
   const fieldColors = useFieldColors()
   const pal = useTheme()
   const pointSets = useStore((s) => (s.activeDatasetId ? s.pointSets[s.activeDatasetId] : undefined))
+  const effectiveAnnotations = useEffectiveAnnotations(activeDatasetId)
   const setPick = useStore((s) => s.setPick)
   const setStatus = useStore((s) => s.setStatus)
   // this view's own style changes (each 3-D view is styled on its own)
@@ -332,6 +338,8 @@ export function Viewport({ paneId = 'P1', resetKey = 0, scope: spec }: { paneId?
     camera.add(fill)
     const group = new THREE.Group()
     scene.add(group)
+    const annotationsGroup = new THREE.Group()
+    scene.add(annotationsGroup)
     const highlight = new THREE.Mesh(
       new THREE.SphereGeometry(1, 16, 12),
       new THREE.MeshBasicMaterial({ color: new THREE.Color(palette().strong), transparent: true, opacity: 0.85, depthTest: false }),
@@ -352,7 +360,7 @@ export function Viewport({ paneId = 'P1', resetKey = 0, scope: spec }: { paneId?
     controls.staticMoving = true
 
     const t: Three = {
-      renderer, scene, camera, controls, group, entries: new Map(), highlight, hoverBox, hover: null, points: new Map(), fly: null,
+      renderer, scene, camera, controls, group, annotationsGroup, entries: new Map(), highlight, hoverBox, hover: null, points: new Map(), fly: null,
       dirty: true, lastMotion: 0, moving: false, axisKey: axisKeyRef.current,
     }
     threeRef.current = t
@@ -461,10 +469,72 @@ export function Viewport({ paneId = 'P1', resetKey = 0, scope: spec }: { paneId?
         return sceneToSvg(scene, camera, w, h)
       },
     })
+    registerCameraHook(paneRef.current, {
+      getState: () => ({
+        position: [camera.position.x, camera.position.y, camera.position.z],
+        quaternion: [camera.quaternion.x, camera.quaternion.y, camera.quaternion.z, camera.quaternion.w],
+        target: [controls.target.x, controls.target.y, controls.target.z],
+      }),
+      withPresets: async (presets, captureOne) => {
+        const savedPos = camera.position.clone()
+        const savedUp = camera.up.clone()
+        const savedQuat = camera.quaternion.clone()
+        const savedTarget = controls.target.clone()
+        const savedNear = camera.near
+        const savedFar = camera.far
+        const wasMoving = t.moving
+        t.fly = null
+        setMoving(t, false)
+        const dist = Math.max(savedPos.distanceTo(savedTarget), 1e-3)
+        const results: Record<string, Awaited<ReturnType<typeof captureOne>>> = {}
+        try {
+          for (const preset of presets as CameraPreset[]) {
+            if (preset === 'current') {
+              camera.position.copy(savedPos)
+              camera.up.copy(savedUp)
+              camera.quaternion.copy(savedQuat)
+              controls.target.copy(savedTarget)
+            } else if (preset === 'xy') {
+              camera.up.set(0, 1, 0)
+              camera.position.set(savedTarget.x, savedTarget.y, savedTarget.z + dist)
+              camera.lookAt(savedTarget)
+            } else if (preset === 'xz') {
+              camera.up.set(0, 0, 1)
+              camera.position.set(savedTarget.x, savedTarget.y - dist, savedTarget.z)
+              camera.lookAt(savedTarget)
+            } else if (preset === 'yz') {
+              camera.up.set(0, 0, 1)
+              camera.position.set(savedTarget.x + dist, savedTarget.y, savedTarget.z)
+              camera.lookAt(savedTarget)
+            }
+            camera.updateMatrixWorld()
+            renderer.render(scene, camera)
+            drawAxisKey(t)
+            results[preset] = await captureOne()
+          }
+          return results
+        } finally {
+          camera.position.copy(savedPos)
+          camera.up.copy(savedUp)
+          camera.quaternion.copy(savedQuat)
+          controls.target.copy(savedTarget)
+          camera.near = savedNear
+          camera.far = savedFar
+          camera.updateProjectionMatrix()
+          camera.updateMatrixWorld()
+          t.fly = null
+          setMoving(t, wasMoving)
+          renderer.render(scene, camera)
+          drawAxisKey(t)
+          t.dirty = true
+        }
+      },
+    })
 
     return () => {
       registerRenderHook(paneRef.current, null)
       registerVectorHook(paneRef.current, null)
+      registerCameraHook(paneRef.current, null)
       cancelAnimationFrame(raf)
       ro.disconnect()
       renderer.domElement.removeEventListener('pointerdown', onDown)
@@ -474,6 +544,7 @@ export function Viewport({ paneId = 'P1', resetKey = 0, scope: spec }: { paneId?
       cancelAnimationFrame(hoverRaf)
       for (const e of t.entries.values()) for (const p of e.parts) (p.built.dispose(), p.lod?.built.dispose())
       for (const e of t.points.values()) for (const p of e.parts) p.built.dispose()
+      clearAnnotationsGroup(t.annotationsGroup)
       controls.dispose()
       renderer.dispose()
       host.removeChild(renderer.domElement)
@@ -634,7 +705,7 @@ export function Viewport({ paneId = 'P1', resetKey = 0, scope: spec }: { paneId?
         }
         if (p.role === 'main' && p.built.warning) warnings.push(`${l.name}: ${p.built.warning}`)
       }
-      t.entries.set(l.id, { key, parts, placed })
+      t.entries.set(l.id, { key, parts, placed, scopedPlaced: base })
     }
     setStatus(warnings.length ? warnings.join(' · ') : null)
     // the render loop's callback for this frame was queued first, so this runs after the frame is drawn
@@ -651,8 +722,17 @@ export function Viewport({ paneId = 'P1', resetKey = 0, scope: spec }: { paneId?
     }
     const pick = useStore.getState().pick
     if (pick && !isPointPick(pick) && !keep.has(pick.layerId)) setPick(null)
+    sync3dAnnotations(t, effectiveAnnotations, view.focusCell, pinned, view.hiddenChroms, paneExplode, view.hiddenPointSets, view.hiddenLabels)
     t.dirty = true
-  }, [layers, activeDatasetId, view, cells, fieldColors, setPick, setStatus, focus, ctxOpacity, fixed, pal, paneStyles, paneTrace, paneHidden, paneExplode, tile, layout])
+  }, [layers, activeDatasetId, view, cells, fieldColors, setPick, setStatus, focus, ctxOpacity, fixed, pal, paneStyles, paneTrace, paneHidden, paneExplode, tile, layout, effectiveAnnotations, pinned])
+
+  // Rebuild 3-D annotation anchors whenever annotations / triage cursor / focus / hidden chroms / point sets change.
+  useEffect(() => {
+    const t = threeRef.current
+    if (!t) return
+    sync3dAnnotations(t, effectiveAnnotations, view.focusCell, pinned, view.hiddenChroms, paneExplode, view.hiddenPointSets, view.hiddenLabels)
+    t.dirty = true
+  }, [effectiveAnnotations, view.focusCell, pinned, view.hiddenChroms, paneExplode, view.hiddenPointSets, view.hiddenLabels])
 
   // Point sets (e.g. RNA spots): focused cell's points full, others faint.
   useEffect(() => {
@@ -979,6 +1059,75 @@ function hoverAt(t: Three, e: PointerEvent, tip: HTMLDivElement, focus: string |
   const info = (store.activeDatasetId ? store.cells[store.activeDatasetId] : undefined)?.find((c) => c.cell_id === cell)
   showTip(`${pointText ? `${pointText} — ` : `cell ${cell}${info ? ` · ${info.n_traces} traces` : ''} — `}click to focus`)
   t.renderer.domElement.style.cursor = 'pointer'
+}
+
+function clearAnnotationsGroup(group: THREE.Group) {
+  while (group.children.length > 0) {
+    const child = group.children[group.children.length - 1]
+    group.remove(child)
+    const mesh = child as THREE.Mesh
+    mesh.geometry?.dispose()
+    const mat = mesh.material as THREE.Material | THREE.Material[] | undefined
+    for (const m of Array.isArray(mat) ? mat : mat ? [mat] : []) m.dispose()
+  }
+}
+
+function sync3dAnnotations(
+  t: Three,
+  annotations: readonly VisualAnnotation[],
+  focusCell: string | null,
+  pinnedCellId: string | null,
+  hiddenChroms: string[],
+  explode = 0,
+  hiddenPointSets: string[] = [],
+  hiddenLabels: Record<string, string[]> = {},
+) {
+  clearAnnotationsGroup(t.annotationsGroup)
+  if (!annotations.length) return
+  const placed = [...t.entries.values()].map((e) => e.scopedPlaced)
+  const anchors = resolve3dAnnotations(annotations, placed, focusCell, pinnedCellId, new Set(hiddenChroms), {
+    explode,
+    hiddenPointSets: new Set(hiddenPointSets),
+    hiddenLabels,
+  })
+  if (!anchors.length) return
+  const box = unionBox(placed)
+  const sceneDiag = box ? box.getSize(new THREE.Vector3()).length() : 0
+  const baseRadius = sceneDiag > 0 ? Math.max(sceneDiag * 0.015, 1e-4) : Math.max(t.camera.position.distanceTo(t.controls.target) * 0.015, 0.05)
+
+  for (const a of anchors) {
+    const c = new THREE.Color(a.color)
+    const s1 = new THREE.Mesh(
+      new THREE.SphereGeometry(1, 14, 10),
+      new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: 0.9, depthTest: false }),
+    )
+    s1.position.set(...a.primary)
+    s1.scale.setScalar(baseRadius)
+    s1.renderOrder = 995
+    s1.userData.vector = { kind: 'sphere', annotationId: a.id, label: a.label }
+    t.annotationsGroup.add(s1)
+
+    if (a.secondary) {
+      const s2 = new THREE.Mesh(
+        new THREE.SphereGeometry(1, 14, 10),
+        new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: 0.85, depthTest: false }),
+      )
+      s2.position.set(...a.secondary)
+      s2.scale.setScalar(baseRadius * 0.85)
+      s2.renderOrder = 995
+      s2.userData.vector = { kind: 'sphere', annotationId: a.id, label: a.label }
+      t.annotationsGroup.add(s2)
+
+      const lGeo = new THREE.BufferGeometry()
+      lGeo.setAttribute('position', new THREE.Float32BufferAttribute([...a.primary, ...a.secondary], 3))
+      const line = new THREE.LineSegments(
+        lGeo,
+        new THREE.LineBasicMaterial({ color: c, transparent: true, opacity: 0.9, depthTest: false }),
+      )
+      line.renderOrder = 994
+      t.annotationsGroup.add(line)
+    }
+  }
 }
 
 /** Swap the hover overlay to `cell` (built once per hovered cell). */

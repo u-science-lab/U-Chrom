@@ -11,7 +11,7 @@ import { FOCUS, parseScopeSpec, type ScopeSpec } from './groups'
 import type { EmbeddingInfo, Layer, LayerStyle } from './types'
 
 /** 'genome': combined tracks + matrix triangles on one axis (was 'tracks'). */
-export type PaneType = '3d' | 'spatial' | 'embedding' | 'genome' | 'matrix' | 'stats'
+export type PaneType = '3d' | 'spatial' | 'embedding' | 'genome' | 'matrix' | 'stats' | 'custom'
 export type WsLayout = 'tabs' | 'grid'
 export type StatsKind = 'rg' | 'scaling' | 'ps' | 'hist' | 'scatter'
 export type TrackAgg = 'mean' | 'median' | 'max'
@@ -61,6 +61,18 @@ export interface PaneOptions {
   region?: string | null
   /** spatial: opacity of the region's image (0 hides it; absent → 1) */
   imageOpacity?: number
+  /** matrix: shared colour-scale lock group across rows/panes */
+  scaleGroup?: string | null
+  /** custom: server artifact id, title, owning dataset id, lightweight inline spec (<16KB) and comparison settings */
+  artifactId?: string | null
+  customTitle?: string | null
+  customSpecDatasetId?: string
+  customSpec?: Record<string, unknown>
+  compareMode?: 'single' | 'split' | 'swipe' | 'blend'
+  swipe?: number
+  blendOpacity?: number
+  syncLocus?: boolean
+  syncSelection?: boolean
 }
 
 export interface Pane extends PaneOptions {
@@ -107,7 +119,7 @@ export interface WorkspaceState {
 }
 
 export const LAYOUTS: WsLayout[] = ['tabs', 'grid']
-export const PANE_TYPES: PaneType[] = ['3d', 'spatial', 'embedding', 'genome', 'matrix', 'stats']
+export const PANE_TYPES: PaneType[] = ['3d', 'spatial', 'embedding', 'genome', 'matrix', 'stats', 'custom']
 export const PANE_LABEL: Record<PaneType, string> = {
   '3d': '3D',
   spatial: 'Spatial',
@@ -115,6 +127,7 @@ export const PANE_LABEL: Record<PaneType, string> = {
   genome: 'Genome',
   matrix: 'Matrix',
   stats: 'Stats',
+  custom: 'Custom',
 }
 
 /**
@@ -131,6 +144,7 @@ export function supportedPaneTypes(k: DataKind): PaneType[] {
     genome: k.hasCoords || k.hasTracks || !!k.hasContactMaps,
     matrix: k.hasCoords || !!k.hasContactMaps,
     stats: k.hasCoords || !!k.manyCells || !!k.hasContactMaps,
+    custom: false,
   }
   return PANE_TYPES.filter((t) => ok[t])
 }
@@ -446,6 +460,22 @@ function parseOptions(p: Partial<Pane> & LegacyPane): PaneOptions & { scope?: Sc
   if (typeof p.spatialKey === 'string') o.spatialKey = p.spatialKey
   if (typeof p.region === 'string') o.region = p.region
   if (typeof p.imageOpacity === 'number' && p.imageOpacity >= 0 && p.imageOpacity <= 1) o.imageOpacity = p.imageOpacity
+  if (typeof p.scaleGroup === 'string' && p.scaleGroup.trim()) o.scaleGroup = p.scaleGroup.trim()
+  if (typeof p.artifactId === 'string' && p.artifactId) o.artifactId = p.artifactId
+  if (typeof p.customTitle === 'string' && p.customTitle) o.customTitle = p.customTitle
+  if (typeof p.customSpecDatasetId === 'string' && p.customSpecDatasetId) o.customSpecDatasetId = p.customSpecDatasetId
+  if (p.customSpec && typeof p.customSpec === 'object' && !Array.isArray(p.customSpec)) {
+    try {
+      if (JSON.stringify(p.customSpec).length <= 16_384) o.customSpec = p.customSpec
+    } catch {
+      /* unserializable spec omitted from persisted workspace */
+    }
+  }
+  if (p.compareMode === 'single' || p.compareMode === 'split' || p.compareMode === 'swipe' || p.compareMode === 'blend') o.compareMode = p.compareMode
+  if (typeof p.swipe === 'number' && p.swipe >= 0 && p.swipe <= 1) o.swipe = p.swipe
+  if (typeof p.blendOpacity === 'number' && p.blendOpacity >= 0 && p.blendOpacity <= 1) o.blendOpacity = p.blendOpacity
+  if (typeof p.syncLocus === 'boolean') o.syncLocus = p.syncLocus
+  if (typeof p.syncSelection === 'boolean') o.syncSelection = p.syncSelection
   if (typeof p.trace === 'string' && p.trace) o.trace = p.trace
   if (Array.isArray(p.hiddenLayers) && p.hiddenLayers.every((x) => typeof x === 'string') && p.hiddenLayers.length) o.hiddenLayers = [...p.hiddenLayers]
   const layerStyles = parseLayerStyles(p.layerStyles)

@@ -43,15 +43,36 @@ export interface DatasetSummary {
   spatial?: SpatialInfo[]
   /** the cells' 3-D structures share one frame (each model centred on the origin): an all-cells view stacks them */
   cells_overlap?: boolean
+  /** monotonic revision bumped on ephemeral overlay changes */
+  overlay_revision?: number
+  /** active ephemeral overlays registered in server memory */
+  overlays?: OverlayInfo[]
+}
+
+export interface OverlayInfo {
+  kind: 'cell_field' | 'track' | 'intervals' | 'matrix'
+  key: string
+  label: string
+  bytes: number
+  revision: number
+}
+
+export interface ArtifactRecord {
+  id: string
+  kind: string
+  title?: string | null
+  spec: Record<string, unknown>
+  bytes?: number
 }
 
 export interface TrackInfo {
   name: string
-  /** "bin" / "spot" (cd.bin_tracks / spot_tracks) or "cell_bin" (a linked cell × bin matrix) */
+  /** "bin" / "spot" (cd.bin_tracks / spot_tracks) or "cell_bin" (a linked cell × bin matrix) or "overlay" */
   level?: string
   /** the bins a track is reported on: tracks of one grid are requested together */
   grid?: string
   label?: string
+  overlay?: boolean
 }
 
 /** One section / FOV of a cell-position set. */
@@ -101,12 +122,15 @@ export interface SpatialImage {
 
 export interface ContactMapInfo {
   key: string
-  kind: 'cool' | 'mcool' | 'scool' | string
+  kind: 'cool' | 'mcool' | 'scool' | 'overlay' | string
   label: string
   resolutions: number[]
   chroms: { name: string; length: number }[]
   per_cell: boolean
   n_cells: number
+  overlay?: boolean
+  value_kind?: string
+  revision?: number
 }
 
 export interface IntervalInfo {
@@ -114,6 +138,7 @@ export interface IntervalInfo {
   n: number
   /** domain | segment | peak | pair (cd.intervals), null for other result tables */
   kind?: string | null
+  overlay?: boolean
 }
 
 /** GET tracks: per-genomic-bin aggregates of spot tracks. */
@@ -243,6 +268,7 @@ export interface CellField {
   n_valid: number
   /** category fields: values in natural order with their cell counts */
   categories?: { value: string; count: number }[]
+  overlay?: boolean
 }
 
 /** One cell's value of a cell field (numbers, category strings, or missing). */

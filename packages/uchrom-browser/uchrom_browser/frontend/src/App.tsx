@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { withPhase } from './activity'
 import { fetchHealth, listDatasets, openDataset } from './api'
 import { ActivityBar, ActivityCard } from './components/ActivityCard'
+import { AnnotationsPanel } from './components/AnnotationsPanel'
 import { addRecent, loadRecent, openParams, openSearch, saveRecent } from './datasets'
 import { CellInfoPanel } from './components/CellInfoPanel'
 import { CellPanel } from './components/CellPanel'
@@ -12,11 +13,12 @@ import { SideClose } from './components/SideClose'
 import { StatusBar } from './components/StatusBar'
 import { StorePanel } from './components/StorePanel'
 import { TopBar } from './components/TopBar'
+import { TriageDock } from './components/TriageDock'
 import { Welcome } from './components/Welcome'
 import { Workspace } from './components/Workspace'
 import { leftSections } from './inspector'
 import { STALE_SERVER_MESSAGE, isStaleServer, pageBundle } from './serverBundle'
-import { useStore } from './store'
+import { EMPTY_ANNOTATIONS, useStore } from './store'
 import { startControl } from './control'
 import { useCellLoader } from './useCellLoader'
 import { useGeometryLoader } from './useGeometryLoader'
@@ -127,23 +129,26 @@ export function App() {
         {hasData ? <Workspace /> : booted ? <Welcome /> : <div className="workspace" />}
         {hasData && sidebars.right && <Inspector />}
       </div>
+      <TriageDock />
       <StatusBar />
     </div>
   )
 }
 
-type LeftTab = 'cells' | 'store'
+type LeftTab = 'cells' | 'store' | 'pins'
 const LEFT_TAB_KEY = 'uchrom.browser.leftTab'
 
 /**
- * Left side bar: shared by every open view (never depends on the active pane).  Two tabs:
- * the cells (list, groups, info, colouring) and the store's on-disk structure.
+ * Left side bar: shared by every open view (never depends on the active pane).  Three tabs:
+ * the cells (list, groups, info, colouring), the store's on-disk structure, and visual pins.
  */
 function LeftSidebar() {
   const sections = new Set(leftSections(useDatasetFacts()))
+  const pinCount = useStore((s) => ((s.activeDatasetId && s.annotations[s.activeDatasetId]) || EMPTY_ANNOTATIONS).length)
   const [tab, setTab] = useState<LeftTab>(() => {
     try {
-      return localStorage.getItem(LEFT_TAB_KEY) === 'store' ? 'store' : 'cells'
+      const saved = localStorage.getItem(LEFT_TAB_KEY)
+      return saved === 'store' || saved === 'pins' ? saved : 'cells'
     } catch {
       return 'cells'
     }
@@ -164,6 +169,14 @@ function LeftSidebar() {
             [
               ['cells', 'Cells — list, groups and colouring', <CellsIcon key="c" />],
               ['store', 'Store — how the dataset is stored on disk', <StoreIcon key="s" />],
+              [
+                'pins',
+                'Pins — bidirectional visual annotations',
+                <span key="p" className="left-pin-tab">
+                  <PinIcon />
+                  {pinCount > 0 && <span className="left-pin-badge">{pinCount}</span>}
+                </span>,
+              ],
             ] as [LeftTab, string, JSX.Element][]
           ).map(([t, title, icon]) => (
             <button key={t} role="tab" aria-selected={tab === t} aria-label={title} className={tab === t ? 'active' : ''} onClick={() => pick(t)} title={title}>
@@ -174,6 +187,7 @@ function LeftSidebar() {
         <SideClose side="left" />
       </div>
       {tab === 'store' && <StorePanel />}
+      {tab === 'pins' && <AnnotationsPanel />}
       {tab === 'cells' && sections.has('cells') && <CellPanel />}
       {tab === 'cells' && sections.has('groups') && <GroupPanel />}
       {tab === 'cells' && sections.has('cellInfo') && (
@@ -206,6 +220,15 @@ function StoreIcon() {
     <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round">
       <path d="M1.8 3.2h4l1.2 1.4h7.2v8.6H1.8z" />
       <path d="M5 8.2h6M5 10.6h4" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+function PinIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M9.8 2.2l4 4-1.8 1.2-.8 2.8-5.4-5.4 2.8-.8z" />
+      <path d="M6.8 9.2L2.5 13.5" />
     </svg>
   )
 }

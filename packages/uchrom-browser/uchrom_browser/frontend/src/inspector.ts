@@ -28,6 +28,7 @@ export type InspectorSection =
   | 'embedding'
   | 'spatial'
   | 'stats'
+  | 'custom'
 
 /** Left side bar: the same for every pane (it never looks at the workspace). */
 export function leftSections(ds: DatasetFacts | null): LeftSection[] {
@@ -58,6 +59,8 @@ export function inspectorSections(pane: Pick<Pane, 'type'> | undefined, ds: Data
       return [...out, 'spatial']
     case 'stats':
       return [...out, 'stats']
+    case 'custom':
+      return [...out, 'custom']
   }
 }
 

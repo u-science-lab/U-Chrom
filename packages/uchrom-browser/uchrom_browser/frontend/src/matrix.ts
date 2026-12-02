@@ -53,7 +53,7 @@ export type MatrixScale = MatrixKind
 export function scaleFor(value: string): MatrixScale {
   if (value === 'distance') return 'distance'
   if (value === 'contact_frequency') return 'frequency'
-  if (value === 'log2_ratio') return 'ratio'
+  if (value === 'log2_ratio' || value === 'diff' || value === 'zscore') return 'ratio'
   return 'contacts'
 }
 

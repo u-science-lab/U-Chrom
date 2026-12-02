@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { invertScatterPoint, matchesScatterAnnotationSpace, projectScatterBox } from '../annotations'
+import { useEffectiveAnnotations } from '../useAnnotations'
 import { recordable, useCaptureEpoch } from '../vectorcapture'
 import { fetchEmbedding, registerGroup } from '../api'
 import { cmapGradient, COLORMAPS, type ColormapName } from '../colormaps'
@@ -142,10 +144,11 @@ export function usePaneColoring(pane: Pane) {
   const style = useMemo(() => resolveEmbStyle(pane.embStyle), [pane.embStyle])
   const field: CellField | null = style.colorBy === 'field' ? (fields?.find((f) => f.name === style.field) ?? null) : null
   const mode: EmbStyle['colorBy'] = style.colorBy === 'field' && !field ? 'overview' : style.colorBy
+  const values = useStore((s) => (dsId && field ? (s.cellValues[fieldKey(dsId, field.name)] ?? null) : null))
+  const hasValues = values !== null
   useEffect(() => {
     if (dsId && field) loadFieldValues(dsId, field.name)
-  }, [dsId, field])
-  const values = useStore((s) => (dsId && field ? (s.cellValues[fieldKey(dsId, field.name)] ?? null) : null))
+  }, [dsId, field, hasValues])
   const numeric = !!field && field.kind !== 'category'
   // log1p unless the pane says otherwise: on for skewed counts (skewedField)
   const autoLog = useMemo(() => numeric && !!values && skewedField(values.values()), [numeric, values])
@@ -434,7 +437,13 @@ export function EmbeddingView({ pane, source }: { pane: Pane; source?: ScatterSo
   const setSelection = useStore((s) => s.setSelection)
   const saveSelection = useStore((s) => s.saveSelection)
   const setAppError = useStore((s) => s.setError)
+  const annotations = useEffectiveAnnotations(ds?.id)
+  const addAnnotation = useStore((s) => s.addAnnotation)
   const [lassoTool, setLassoTool] = useState(false)
+  const [pinTool, setPinTool] = useState(false)
+  const [pinBox, setPinBox] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null)
+  const [pendingScatterPin, setPendingScatterPin] = useState<{ sx: number; sy: number; label: string; note: string; raw: Record<string, unknown> } | null>(null)
+  const pinStartRef = useRef<{ x0: number; y0: number } | null>(null)
   const [selName, setSelName] = useState('')
   const lassoRef = useRef<HTMLCanvasElement>(null)
   const path = useRef<Pt[] | null>(null)
@@ -556,6 +565,7 @@ export function EmbeddingView({ pane, source }: { pane: Pane; source?: ScatterSo
   const outline = st.outline === 'off' ? null : st.outline === 'on' ? (pal.dotRing !== 'transparent' ? pal.dotRing : 'rgba(0, 0, 0, 0.6)') : pal.dotRing !== 'transparent' ? pal.dotRing : null
 
   // draw
+  const currentSpace = source ? `spatial:${emb?.key ?? ''}:${emb?.label ?? ''}` : `embedding:${key ?? ''}:${dims[0]},${dims[1]}`
   const epoch = useCaptureEpoch((s) => s.epoch)
   useEffect(() => {
     const cv = canvasRef.current
@@ -656,6 +666,59 @@ export function EmbeddingView({ pane, source }: { pane: Pane; source?: ScatterSo
       g.textBaseline = 'middle'
       if (!Number.isNaN(px[2 * pi])) g.fillText(`📌 ${pin}`, px[2 * pi] + rr + 9, px[2 * pi + 1])
     }
+    if (annotations.length && plot) {
+      const spaceOpts = {
+        isSpatial: !!source,
+        key: source ? (emb?.key ?? null) : key,
+        region: source ? (emb?.label ?? null) : null,
+        dims,
+      }
+      for (const ann of annotations) {
+        if (!matchesScatterAnnotationSpace(ann, spaceOpts)) continue
+        g.save()
+        g.font = '600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+        g.textAlign = 'left'
+        g.textBaseline = 'middle'
+        if (ann.kind === 'spatial_box' && ann.x !== null && ann.x !== undefined && ann.y !== null && ann.y !== undefined && ann.x2 !== null && ann.x2 !== undefined && ann.y2 !== null && ann.y2 !== undefined) {
+          const b = projectScatterBox(ann.x, ann.y, ann.x2, ann.y2, plot, zoom)
+          g.globalAlpha = 0.14
+          g.fillStyle = ann.color
+          g.fillRect(b.x, b.y, Math.max(4, b.w), Math.max(4, b.h))
+          g.globalAlpha = 0.95
+          g.strokeStyle = ann.color
+          g.lineWidth = 1.8
+          g.setLineDash(ann.author === 'agent' ? [5, 3] : [])
+          g.strokeRect(b.x, b.y, Math.max(4, b.w), Math.max(4, b.h))
+          g.setLineDash([])
+          g.fillStyle = ann.color
+          g.fillText(`📌 ${ann.label}`, Math.max(4, b.x), Math.max(10, b.y - 8))
+        } else if (ann.cell_id) {
+          const ci = emb.cell_ids.indexOf(ann.cell_id)
+          if (ci >= 0 && !Number.isNaN(px[2 * ci])) {
+            ring(ci, rr + 6, ann.color, 2.2)
+            g.fillStyle = ann.color
+            g.fillText(`📌 ${ann.label}`, px[2 * ci] + rr + 10, px[2 * ci + 1] - 6)
+          }
+        } else if (ann.cells?.length) {
+          let sx = 0
+          let sy = 0
+          let cnt = 0
+          const cset = new Set(ann.cells)
+          for (let i = 0; i < emb.cell_ids.length; i++) {
+            if (!cset.has(emb.cell_ids[i]) || Number.isNaN(px[2 * i])) continue
+            if (cnt < 60) ring(i, Math.max(r * 1.6, 3), ann.color, 1.5)
+            sx += px[2 * i]
+            sy += px[2 * i + 1]
+            cnt++
+          }
+          if (cnt > 0) {
+            g.fillStyle = ann.color
+            g.fillText(`📌 ${ann.label}`, sx / cnt + 6, sy / cnt - 8)
+          }
+        }
+        g.restore()
+      }
+    }
     if (hover) ring(hover.i, r + 4, pal.strong, 1.5)
     if (groupSet && groupInfo) {
       g.globalAlpha = 1
@@ -666,7 +729,7 @@ export function EmbeddingView({ pane, source }: { pane: Pane; source?: ScatterSo
       g.fillText(`${groupInfo.name} · ${groupSet.size} cells`, size.w - 8, 8)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [px, dots, order, emb, size.w, plotH, view.focusCell, hover, pane.scope, groupSet, groupInfo, pal, st.size, st.opacity, st.shape, outline, img, plot, zoom, source?.image?.opacity, spacing, epoch])
+  }, [px, dots, order, emb, size.w, plotH, view.focusCell, hover, pane.scope, groupSet, groupInfo, pal, st.size, st.opacity, st.shape, outline, img, plot, zoom, source?.image?.opacity, spacing, epoch, annotations, currentSpace])
 
   // ---- lasso ----------------------------------------------------------------
   const drawLasso = () => {
@@ -699,6 +762,20 @@ export function EmbeddingView({ pane, source }: { pane: Pane; source?: ScatterSo
   }
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.button !== 0 || !px) return
+    if (pinTool) {
+      e.preventDefault()
+      const [x0, y0] = local(e)
+      pinStartRef.current = { x0, y0 }
+      setPinBox({ x0, y0, x1: x0, y1: y0 })
+      setPendingScatterPin(null)
+      setHover(null)
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId)
+      } catch {
+        /* capture optional */
+      }
+      return
+    }
     if (!(lassoTool || e.shiftKey)) {
       // plain drag: pan (a click without movement still focuses a dot)
       const [x, y] = local(e)
@@ -720,6 +797,11 @@ export function EmbeddingView({ pane, source }: { pane: Pane; source?: ScatterSo
     setHover(null)
   }
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (pinStartRef.current) {
+      const [x1, y1] = local(e)
+      setPinBox({ x0: pinStartRef.current.x0, y0: pinStartRef.current.y0, x1, y1 })
+      return
+    }
     const p0 = pan.current
     if (p0) {
       const [x, y] = local(e)
@@ -736,7 +818,65 @@ export function EmbeddingView({ pane, source }: { pane: Pane; source?: ScatterSo
     path.current.push(local(e))
     drawLasso()
   }
-  const onPointerUp = () => {
+  const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (pinStartRef.current) {
+      const { x0, y0 } = pinStartRef.current
+      pinStartRef.current = null
+      const [x1, y1] = local(e)
+      setPinBox(null)
+      suppressClick.current = true
+      if (!px || !emb || !plot || !ds) return
+      if (Math.hypot(x1 - x0, y1 - y0) >= 5) {
+        const [dx0, dy0] = invertScatterPoint(x0, y0, plot, zoom)
+        const [dx1, dy1] = invertScatterPoint(x1, y1, plot, zoom)
+        const minSx = Math.min(x0, x1)
+        const maxSx = Math.max(x0, x1)
+        const minSy = Math.min(y0, y1)
+        const maxSy = Math.max(y0, y1)
+        const matched: string[] = []
+        for (let i = 0; i < emb.cell_ids.length; i++) {
+          const sx = px[2 * i]
+          const sy = px[2 * i + 1]
+          if (sx >= minSx && sx <= maxSx && sy >= minSy && sy <= maxSy) matched.push(emb.cell_ids[i])
+        }
+        setPendingScatterPin({
+          sx: Math.min(Math.max(8, size.w - 220), minSx),
+          sy: Math.min(Math.max(8, plotH - 96), maxSy + 6),
+          label: matched.length ? `Region (${matched.length} cells)` : 'Pinned region',
+          note: '',
+          raw: {
+            author: 'user',
+            kind: 'spatial_box',
+            space: currentSpace,
+            x: Math.min(dx0, dx1),
+            y: Math.min(dy0, dy1),
+            x2: Math.max(dx0, dx1),
+            y2: Math.max(dy0, dy1),
+            ...(matched.length ? { cells: matched } : {}),
+          },
+        })
+      } else {
+        const hit = nearestPoint(px, x1, y1, 10)
+        if (hit >= 0) {
+          const cid = emb.cell_ids[hit]
+          setPendingScatterPin({
+            sx: Math.min(Math.max(8, size.w - 220), x1 + 8),
+            sy: Math.min(Math.max(8, plotH - 96), y1 + 8),
+            label: `cell ${cid}`,
+            note: '',
+            raw: {
+              author: 'user',
+              kind: 'cell',
+              cell_id: cid,
+              space: currentSpace,
+              ...(emb.x[hit] !== null ? { x: emb.x[hit] } : {}),
+              ...(emb.y[hit] !== null ? { y: emb.y[hit] } : {}),
+            },
+          })
+        }
+      }
+      return
+    }
     if (pan.current) {
       if (pan.current.moved) suppressClick.current = true // a drag is not a click on a dot
       pan.current = null
@@ -808,7 +948,7 @@ export function EmbeddingView({ pane, source }: { pane: Pane; source?: ScatterSo
       {error && <div className="error">{error}</div>}
       <canvas
         ref={canvasRef}
-        style={{ width: size.w, height: plotH, cursor: lassoTool ? 'crosshair' : panning ? 'grabbing' : hover ? 'pointer' : 'grab', touchAction: 'none' }}
+        style={{ width: size.w, height: plotH, cursor: lassoTool || pinTool ? 'crosshair' : panning ? 'grabbing' : hover ? 'pointer' : 'grab', touchAction: 'none' }}
         onDoubleClick={() => setZoom(IDENTITY_VIEW)}
         onMouseMove={onMove}
         onMouseLeave={() => setHover(null)}
@@ -818,16 +958,91 @@ export function EmbeddingView({ pane, source }: { pane: Pane; source?: ScatterSo
         onPointerUp={onPointerUp}
       />
       <canvas ref={lassoRef} className="emb-lasso-canvas" data-capture="skip" />
+      {pinBox && (
+        <div
+          className="matrix-drag-box"
+          data-capture="skip"
+          style={{
+            left: Math.min(pinBox.x0, pinBox.x1),
+            top: Math.min(pinBox.y0, pinBox.y1),
+            width: Math.max(2, Math.abs(pinBox.x1 - pinBox.x0)),
+            height: Math.max(2, Math.abs(pinBox.y1 - pinBox.y0)),
+          }}
+        />
+      )}
+      {pendingScatterPin && ds && (
+        <div className="pin-popover" data-capture="skip" style={{ left: pendingScatterPin.sx, top: pendingScatterPin.sy }}>
+          <input
+            value={pendingScatterPin.label}
+            placeholder="Annotation label…"
+            autoFocus
+            onChange={(e) => setPendingScatterPin({ ...pendingScatterPin, label: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                addAnnotation(ds.id, {
+                  ...pendingScatterPin.raw,
+                  label: pendingScatterPin.label.trim() || 'Scatter pin',
+                  note: pendingScatterPin.note.trim() || null,
+                })
+                setPendingScatterPin(null)
+                setPinTool(false)
+              } else if (e.key === 'Escape') {
+                setPendingScatterPin(null)
+              }
+            }}
+          />
+          <input
+            value={pendingScatterPin.note}
+            placeholder="Note for AI (optional)…"
+            onChange={(e) => setPendingScatterPin({ ...pendingScatterPin, note: e.target.value })}
+          />
+          <div className="pin-popover-actions">
+            <button
+              className="btn-xs"
+              onClick={() => {
+                addAnnotation(ds.id, {
+                  ...pendingScatterPin.raw,
+                  label: pendingScatterPin.label.trim() || 'Scatter pin',
+                  note: pendingScatterPin.note.trim() || null,
+                })
+                setPendingScatterPin(null)
+                setPinTool(false)
+              }}
+            >
+              Save
+            </button>
+            <button className="btn-xs" onClick={() => setPendingScatterPin(null)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
       {hasPoints && (
         <div className="emb-tools" data-capture="skip">
           <button
             className={`emb-tool-icon${lassoTool ? ' active' : ''}`}
-            onClick={() => setLassoTool(!lassoTool)}
+            onClick={() => {
+              setLassoTool(!lassoTool)
+              setPinTool(false)
+            }}
             title="Lasso: drag around cells to select them (or shift-drag any time)"
             aria-label="Lasso"
             aria-pressed={lassoTool}
           >
             <LassoIcon />
+          </button>
+          <button
+            className={`emb-tool-icon${pinTool ? ' active' : ''}`}
+            onClick={() => {
+              setPinTool(!pinTool)
+              setLassoTool(false)
+              setPendingScatterPin(null)
+            }}
+            title="Pin: click a cell or drag a box to create a visual annotation"
+            aria-label="Pin annotation"
+            aria-pressed={pinTool}
+          >
+            📌
           </button>
           {!isIdentity(zoom) && (
             <button onClick={() => setZoom(IDENTITY_VIEW)} title="Show all cells again (or double-click the plot)">

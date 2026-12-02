@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
+import { invertMatrixSelection, projectAnnotationToMatrix } from '../annotations'
 import { useCaptureEpoch } from '../vectorcapture'
 import { fetchContacts, fetchDistance } from '../api'
 import { fmtBp } from '../filters'
 import { clampLocus, fmtPos, isGenome, niceTicks, panLocus, queryRegion } from '../genome'
 import { rasterMatrix } from '../genomeRows'
-import { binAt, matrixViewport, zoomMatrixView, type MatrixData } from '../matrix'
+import { binAt, matrixViewport, scaleFor, zoomMatrixView, type MatrixData } from '../matrix'
 import { ColorScaleControls, useMatrixScale } from './ColorScaleControls'
 import { ALL_CELLS_REF, isMultiCell, scopeText } from '../groups'
 import { DistanceValueControls } from './AggregateControls'
 import { useNCells } from './ScopePicker'
 import { useStore } from '../store'
+import { useEffectiveAnnotations } from '../useAnnotations'
 import { useGroupInfo, usePaneScope } from '../useGroups'
 import { fmtAxis } from '../stats'
 import type { ContactMapInfo } from '../types'
@@ -84,10 +86,12 @@ export function MatrixControls({ pane }: { pane: Pane }) {
         />
       )}
       <ColorScaleControls
-        kind={source === 'distance' ? ((pane.stat ?? 'median') === 'contact' ? 'frequency' : 'distance') : 'contacts'}
+        kind={source === 'distance' ? ((pane.stat ?? 'median') === 'contact' ? 'frequency' : 'distance') : (map?.value_kind ? scaleFor(map.value_kind) : 'contacts')}
         value={pane.color}
         onChange={(color) => upd({ color })}
         auto={auto}
+        scaleGroup={pane.scaleGroup}
+        onScaleGroup={(scaleGroup) => upd({ scaleGroup })}
       />
     </>
   )
@@ -117,6 +121,17 @@ export function MatrixView({ pane }: { pane: Pane }) {
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [hover, setHover] = useState<{ x: number; y: number; text: string } | null>(null)
+  const annotations = useEffectiveAnnotations(ds?.id)
+  const addAnnotation = useStore((s) => s.addAnnotation)
+  const [pinTool, setPinTool] = useState(false)
+  const [dragBox, setDragBox] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null)
+  const [pendingPin, setPendingPin] = useState<{
+    x: number
+    y: number
+    coords: NonNullable<ReturnType<typeof invertMatrixSelection>>
+    label: string
+    note: string
+  } | null>(null)
   // the pane's own vertical pan (bp from the locus centre); another chromosome: back on the diagonal
   const [yOff, setYOff] = useState(0)
   useEffect(() => setYOff(0), [locus?.chrom])
@@ -142,6 +157,7 @@ export function MatrixView({ pane }: { pane: Pane }) {
           end: Math.round(Math.min(ext?.end ?? Infinity, Math.max(vp.xEnd, vp.yEnd))),
         }
   const rkey = region ? `${region.chrom}|${region.start ?? ''}|${region.end ?? ''}` : ''
+  const overlayRev = map?.overlay ? (ds?.overlay_revision ?? 0) : 0
   useEffect(() => {
     if (!ds || !region || !source) return
     let live = true
@@ -150,7 +166,7 @@ export function MatrixView({ pane }: { pane: Pane }) {
       const req =
         source === 'distance'
           ? fetchDistance(ds.id, region, { cellId: cell, group, stat: pane.stat ?? 'median', threshold: pane.threshold ?? null })
-          : fetchContacts(ds.id, source, region, { resolution: pane.resolution ?? null, balance: pane.balance ?? false, cell, group })
+          : fetchContacts(ds.id, source, region, { resolution: pane.resolution ?? null, balance: pane.balance ?? false, cell, group, rev: map?.overlay ? overlayRev : null })
       req
         .then((m) => live && (setMat(m), setError(null)))
         .catch((e: Error) => live && (setError(e.message), setMat(null)))
@@ -161,9 +177,9 @@ export function MatrixView({ pane }: { pane: Pane }) {
       clearTimeout(t)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ds?.id, source, rkey, cell, group, pane.stat, pane.threshold, pane.resolution, pane.balance])
+  }, [ds?.id, source, rkey, cell, group, pane.stat, pane.threshold, pane.resolution, pane.balance, overlayRev])
 
-  const cscale = useMatrixScale(mat, pane.color, pane.id)
+  const cscale = useMatrixScale(mat, pane.color, pane.id, pane.scaleGroup)
   const scale = cscale.kind ?? 'contacts'
   // a stale map of another chromosome is not drawn on these axes
   const shown = mat && locus && mat.header.chrom === locus.chrom ? mat : null
@@ -192,6 +208,44 @@ export function MatrixView({ pane }: { pane: Pane }) {
         const y = Math.round(Y(c.offset)) + 0.5
         if (x > 0 && x < W) (g.beginPath(), g.moveTo(x, 0), g.lineTo(x, H), g.stroke())
         if (y > 0 && y < H) (g.beginPath(), g.moveTo(0, y), g.lineTo(W, y), g.stroke())
+      }
+    }
+    // visual annotations & triage candidate preview (recorded as native SVG/PDF vectors)
+    if (locus && annotations.length) {
+      for (const ann of annotations) {
+        const boxes = projectAnnotationToMatrix(ann, locus.chrom, vp, W, H, layout)
+        if (!boxes.length) continue
+        g.save()
+        g.strokeStyle = ann.color
+        g.lineWidth = ann.id === '__triage_preview__' ? 2.2 : 1.8
+        for (const b of boxes) {
+          const rx = Math.min(b.x0, b.x1)
+          const ry = Math.min(b.y0, b.y1)
+          const rw = Math.max(4, Math.abs(b.x1 - b.x0))
+          const rh = b.isBand ? H : Math.max(4, Math.abs(b.y1 - b.y0))
+          g.setLineDash(b.mirror || ann.author === 'agent' ? [5, 3] : [])
+          g.globalAlpha = b.isBand ? 0.12 : 0.16
+          g.fillStyle = ann.color
+          g.fillRect(rx, ry, rw, rh)
+          g.globalAlpha = b.mirror ? 0.72 : 0.96
+          g.strokeRect(rx, ry, rw, rh)
+          if (!b.mirror) {
+            g.setLineDash([])
+            g.font = '600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+            g.textAlign = 'left'
+            g.textBaseline = 'middle'
+            const tw = g.measureText(ann.label).width
+            const lx = Math.max(AXIS_W + 4, Math.min(W - tw - 10, rx))
+            const ly = Math.max(20, ry - 14)
+            g.globalAlpha = 0.86
+            g.fillStyle = pal.viewportBg
+            g.fillRect(lx - 2, ly - 1, tw + 6, 14)
+            g.globalAlpha = 1
+            g.fillStyle = ann.color
+            g.fillText(ann.label, lx + 1, ly + 6)
+          }
+        }
+        g.restore()
       }
     }
     // axes floating over the map: a translucent band along the top and the left edge
@@ -232,7 +286,7 @@ export function MatrixView({ pane }: { pane: Pane }) {
       g.fillText(text.length > 7 ? text.slice(0, 7) : text, AXIS_W - 4, y)
       last = y
     }
-  }, [shown, cscale.pixels, W, H, vp?.xStart, vp?.yStart, vp?.bpPerPx, layout, pal, epoch]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [shown, cscale.pixels, W, H, vp?.xStart, vp?.yStart, vp?.bpPerPx, layout, pal, epoch, annotations]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // pan (drag) and zoom (wheel) — both axes at one bp per px
   const cur = useRef({ locus, yOff, ext, W, H })
@@ -256,6 +310,43 @@ export function MatrixView({ pane }: { pane: Pane }) {
   }, [setLocus])
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!locus || !vp || e.button !== 0) return
+    if (pinTool || e.altKey) {
+      e.preventDefault()
+      const rect = e.currentTarget.getBoundingClientRect()
+      const x0 = e.clientX - rect.left
+      const y0 = e.clientY - rect.top
+      let box = { x0, y0, x1: x0, y1: y0 }
+      setDragBox(box)
+      setPendingPin(null)
+      setHover(null)
+      const movePin = (ev: PointerEvent) => {
+        box = { x0, y0, x1: ev.clientX - rect.left, y1: ev.clientY - rect.top }
+        setDragBox(box)
+      }
+      const upPin = () => {
+        window.removeEventListener('pointermove', movePin)
+        window.removeEventListener('pointerup', upPin)
+        setDragBox(null)
+        const ax0 = Math.abs(box.x1 - box.x0) < 4 ? box.x0 - 6 : box.x0
+        const ax1 = Math.abs(box.x1 - box.x0) < 4 ? box.x0 + 6 : box.x1
+        const ay0 = Math.abs(box.y1 - box.y0) < 4 ? box.y0 - 6 : box.y0
+        const ay1 = Math.abs(box.y1 - box.y0) < 4 ? box.y0 + 6 : box.y1
+        const coords = invertMatrixSelection(ax0, ay0, ax1, ay1, locus.chrom, vp, ext, layout)
+        if (coords) {
+          const defaultLabel = `${coords.chrom}:${fmtBp(coords.start)}-${fmtBp(coords.end)}`
+          setPendingPin({
+            x: Math.min(Math.max(8, W - 220), Math.max(8, Math.min(ax0, ax1))),
+            y: Math.min(Math.max(24, H - 96), Math.max(24, Math.max(ay0, ay1) + 6)),
+            coords,
+            label: defaultLabel,
+            note: '',
+          })
+        }
+      }
+      window.addEventListener('pointermove', movePin)
+      window.addEventListener('pointerup', upPin)
+      return
+    }
     const start = { x: e.clientX, y: e.clientY, locus, yOff, bpp: vp.bpPerPx }
     const move = (ev: PointerEvent) => {
       const next = panLocus(start.locus, -(ev.clientX - start.x) * start.bpp, ext)
@@ -310,9 +401,87 @@ export function MatrixView({ pane }: { pane: Pane }) {
         onMouseMove={onMove}
         onMouseLeave={() => setHover(null)}
         onDoubleClick={() => setYOff(0)}
-        style={{ cursor: 'grab' }}
-        title="Drag to pan, wheel to zoom, double-click to centre the diagonal"
+        style={{ cursor: pinTool ? 'crosshair' : 'grab' }}
+        title="Drag to pan, wheel to zoom, double-click to centre the diagonal, Alt-drag or 📌 Pin to annotate"
       />
+      {ds && !message && (
+        <div className="matrix-tools" data-capture="skip">
+          <button
+            className={`matrix-pin-btn${pinTool ? ' active' : ''}`}
+            aria-pressed={pinTool}
+            onClick={() => {
+              setPinTool(!pinTool)
+              setPendingPin(null)
+            }}
+            title="Pin a loop / box annotation on the matrix (or Alt-drag)"
+          >
+            📌 Pin
+          </button>
+        </div>
+      )}
+      {dragBox && (
+        <div
+          className="matrix-drag-box"
+          data-capture="skip"
+          style={{
+            left: Math.min(dragBox.x0, dragBox.x1),
+            top: Math.min(dragBox.y0, dragBox.y1),
+            width: Math.max(2, Math.abs(dragBox.x1 - dragBox.x0)),
+            height: Math.max(2, Math.abs(dragBox.y1 - dragBox.y0)),
+          }}
+        />
+      )}
+      {pendingPin && ds && (
+        <div className="pin-popover" data-capture="skip" style={{ left: pendingPin.x, top: pendingPin.y }}>
+          <input
+            value={pendingPin.label}
+            placeholder="Annotation label…"
+            autoFocus
+            onChange={(e) => setPendingPin({ ...pendingPin, label: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                addAnnotation(ds.id, {
+                  author: 'user',
+                  kind: 'matrix_box',
+                  label: pendingPin.label.trim() || 'Matrix pin',
+                  note: pendingPin.note.trim() || null,
+                  ...pendingPin.coords,
+                })
+                setPendingPin(null)
+                setPinTool(false)
+              } else if (e.key === 'Escape') {
+                setPendingPin(null)
+              }
+            }}
+          />
+          <input
+            value={pendingPin.note}
+            placeholder="Note for AI (optional)…"
+            onChange={(e) => setPendingPin({ ...pendingPin, note: e.target.value })}
+          />
+          <div className="pin-popover-actions">
+            <button
+              className="btn-xs"
+              onClick={() => {
+                addAnnotation(ds.id, {
+                  author: 'user',
+                  kind: 'matrix_box',
+                  label: pendingPin.label.trim() || 'Matrix pin',
+                  note: pendingPin.note.trim() || null,
+                  ...pendingPin.coords,
+                })
+                setPendingPin(null)
+                setPinTool(false)
+              }}
+            >
+              Save
+            </button>
+            <button className="btn-xs" onClick={() => setPendingPin(null)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
       {loading && <div className="pane-loading muted small"><span className="spinner small" aria-hidden /> loading…</div>}
       {shown && !message && (
         <div className="matrix-legend">
