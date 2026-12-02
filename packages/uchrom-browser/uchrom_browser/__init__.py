@@ -17,7 +17,7 @@ import threading
 import webbrowser
 from typing import Iterable, Optional
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = ["BrowserError", "DatasetStore", "Workspace", "connect", "create_app", "decode_geometry",
            "encode_geometry", "serve", "__version__"]

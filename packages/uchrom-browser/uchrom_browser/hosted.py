@@ -39,6 +39,8 @@ class HostedConfig:
     max_points: int = 500_000
     #: spots read for a statistic of a large store (a container has half a CPU)
     stats_max_spots: int = 1_000_000
+    #: max combined in-memory bytes for ephemeral overlays and artifacts per dataset
+    max_overlay_bytes: int = 16 * 1024 * 1024
 
 
 def new_session_id() -> str:
@@ -58,9 +60,11 @@ class SessionStores:
     """The ``DatasetStore`` interface the server uses (``get`` / ``list`` / ``load`` / ``remove``), one store per
     visitor, chosen by the session of the current request."""
 
-    def __init__(self, cfg: HostedConfig, factory: Callable[[], DatasetStore] = DatasetStore,
+    def __init__(self, cfg: HostedConfig, factory: Callable[[], DatasetStore] | None = None,
                  clock: Callable[[], float] = time.time):
-        self.cfg, self._factory, self._clock = cfg, factory, clock
+        self.cfg = cfg
+        self._factory = factory or (lambda: DatasetStore(max_overlay_bytes=cfg.max_overlay_bytes))
+        self._clock = clock
         self._sessions: "OrderedDict[str, List[Any]]" = OrderedDict()    # id -> [store, last used]
         self._lock = threading.Lock()
 

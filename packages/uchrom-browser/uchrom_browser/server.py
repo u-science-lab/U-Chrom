@@ -359,9 +359,57 @@ def create_app(store: Optional[DatasetStore] = None, atlas: Optional[str] = None
             raise HTTPException(422, str(exc)) from None
         return Response(ds.geometry(flt), media_type="application/octet-stream")
 
+    @app.get("/api/datasets/{dataset_id}/overlays")
+    def list_overlays(dataset_id: str) -> List[Dict[str, Any]]:
+        return _dataset(dataset_id).list_overlays()
+
+    @app.post("/api/datasets/{dataset_id}/overlays")
+    def upsert_overlay(dataset_id: str, req: Dict[str, Any]) -> Dict[str, Any]:
+        ds = _dataset(dataset_id)
+        try:
+            res = ds.upsert_overlay(req)
+        except MemoryError as exc:
+            raise HTTPException(413, str(exc)) from None
+        except (ValueError, LookupError) as exc:
+            raise HTTPException(422, str(exc)) from None
+        return {**res, "summary": ds.summary()}
+
+    @app.delete("/api/datasets/{dataset_id}/overlays/{key}")
+    def delete_overlay(dataset_id: str, key: str, kind: Optional[str] = None) -> Dict[str, Any]:
+        ds = _dataset(dataset_id)
+        try:
+            res = ds.remove_overlay(key, kind=kind)
+        except KeyError:
+            raise HTTPException(404, f"unknown overlay: {key}") from None
+        return {**res, "summary": ds.summary()}
+
+    @app.post("/api/datasets/{dataset_id}/artifacts")
+    def upsert_artifact(dataset_id: str, req: Dict[str, Any]) -> Dict[str, Any]:
+        ds = _dataset(dataset_id)
+        try:
+            return ds.upsert_artifact(req)
+        except MemoryError as exc:
+            raise HTTPException(413, str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
+    @app.get("/api/datasets/{dataset_id}/artifacts/{artifact_id}")
+    def get_artifact(dataset_id: str, artifact_id: str) -> Dict[str, Any]:
+        try:
+            return _dataset(dataset_id).get_artifact(artifact_id)
+        except KeyError:
+            raise HTTPException(404, f"unknown artifact: {artifact_id}") from None
+
+    @app.delete("/api/datasets/{dataset_id}/artifacts/{artifact_id}")
+    def delete_artifact(dataset_id: str, artifact_id: str) -> Dict[str, Any]:
+        try:
+            return _dataset(dataset_id).remove_artifact(artifact_id)
+        except KeyError:
+            raise HTTPException(404, f"unknown artifact: {artifact_id}") from None
+
     from .control import ActionBroker, add_routes
     app.state.broker = ActionBroker()
-    add_routes(app, app.state.broker)
+    add_routes(app, app.state.broker, hosted=hosted is not None)
 
     if (STATIC_DIR / "index.html").is_file():
         app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")

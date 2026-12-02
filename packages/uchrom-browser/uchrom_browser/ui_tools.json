@@ -4,7 +4,7 @@
   "tools": [
     {
       "name": "describe_workspace",
-      "description": "What the browser shows now: the active dataset (path, cells, cell fields, embeddings, tracks, contact maps), open views, the focused cell or group, the lasso selection and saved groups.",
+      "description": "What the browser shows now: the active dataset (path, cells, cell fields, embeddings, tracks, contact maps, overlays), open views, the focused cell or group, the lasso selection and saved groups.",
       "inputSchema": {
         "type": "object",
         "properties": {}
@@ -76,7 +76,7 @@
     },
     {
       "name": "set_locus",
-      "description": "Set the genomic window shared by the Genome, Matrix and Stats views.",
+      "description": "Set the genomic window shared by the Genome, Matrix, Custom and Stats views.",
       "inputSchema": {
         "type": "object",
         "required": [
@@ -97,7 +97,7 @@
     },
     {
       "name": "open_view",
-      "description": "Open a new view (pane) and make it active. `cells`: 'focus' (default: follow the focus), 'all', a cell id or a group reference. Genome views take `rows` (top to bottom): {kind:'track', track, cells?} or {kind:'distance', cells?, stat?} or {kind:'contacts', source, cells?, ratio_to?, smooth?} (ratio_to: a group or 'all' -> log2 of this map over that group's, each over its total; smooth: odd pixels summed, default 3) or {kind:'intervals', key}. Stats views take `stats` (rg | scaling | ps | hist | scatter), `chrom_scope` ('all' by default, 'locus' for the whole locus chromosome, or 'window' for the current locus [start, end) interval for Rg / scaling / ps), `source` (contact-map key for stats='ps'), `rg_unit` ('trace' by default or 'cell' for per-cell medians on Rg), `compare_groups` (group references overlaid), and `field_x` / `field_y` (cell fields for hist / scatter). Embedding views take `embedding` (a cellm key). Spatial views (cells in the tissue, over its image) take `spatial` (a cell-position set), `region` and `image_opacity`. Returns {pane}.",
+      "description": "Open a new view (pane) and make it active. `cells`: 'focus' (default: follow the focus), 'all', a cell id or a group reference. Genome views take `rows` (top to bottom): {kind:'track', track, cells?, scale_group?} or {kind:'distance', cells?, stat?, scale_group?} or {kind:'contacts', source, cells?, ratio_to?, smooth?, scale_group?, color?} or {kind:'intervals', key}. Stats views take `stats` (rg | scaling | ps | hist | scatter), `chrom_scope` ('all' by default, 'locus' for the whole locus chromosome, or 'window' for the current locus [start, end) interval for Rg / scaling / ps), `source` (contact-map key for stats='ps'), `rg_unit` ('trace' by default or 'cell' for per-cell medians on Rg), `compare_groups` (group references overlaid), and `field_x` / `field_y` (cell fields for hist / scatter). Custom views (`type:'custom'`) take `spec` or `artifact_id` (kinds: 'vega-lite', 'image_compare', 'sandbox_html', 'workbench') plus optional `custom_state`, `compare_mode`, `swipe`, `opacity`, `sync_locus`, `sync_selection`. Matrix views accept `scale_group`. Embedding views take `embedding` (a cellm key). Spatial views (cells in the tissue, over its image) take `spatial` (a cell-position set), `region` and `image_opacity`. Returns {pane}.",
       "inputSchema": {
         "type": "object",
         "required": [
@@ -112,7 +112,8 @@
               "embedding",
               "genome",
               "matrix",
-              "stats"
+              "stats",
+              "custom"
             ]
           },
           "cells": {
@@ -124,7 +125,46 @@
           "rows": {
             "type": "array",
             "items": {
-              "type": "object"
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "track",
+                    "distance",
+                    "contacts",
+                    "intervals"
+                  ]
+                },
+                "track": {
+                  "type": "string"
+                },
+                "cells": {
+                  "type": "string"
+                },
+                "stat": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "ratio_to": {
+                  "type": "string"
+                },
+                "smooth": {
+                  "type": "integer"
+                },
+                "scale_group": {
+                  "type": "string"
+                },
+                "color": {
+                  "type": "string"
+                },
+                "key": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": true
             }
           },
           "stats": {
@@ -173,6 +213,10 @@
             "type": "string",
             "description": "matrix view: a contact-map key or 'distance'; stats view with stats='ps': a contact-map key"
           },
+          "scale_group": {
+            "type": "string",
+            "description": "shared colour-scale lock group for matrix views"
+          },
           "spatial": {
             "type": "string",
             "description": "spatial view: a cell-position set key (default: the first, sets with images first)"
@@ -184,6 +228,646 @@
           "image_opacity": {
             "type": "number",
             "description": "spatial view: opacity of the region's image, 0-1 (0 hides it)"
+          },
+          "spec": {
+            "type": "object",
+            "description": "custom view declarative specification (vega-lite, image_compare, sandbox_html, or workbench)",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "vega-lite",
+                  "image_compare",
+                  "sandbox_html",
+                  "workbench"
+                ]
+              },
+              "title": {
+                "type": "string"
+              },
+              "subtitle": {
+                "type": "string"
+              },
+              "html": {
+                "type": "string"
+              },
+              "mark": {
+                "type": [
+                  "string",
+                  "object"
+                ]
+              },
+              "width": {
+                "type": [
+                  "number",
+                  "string"
+                ]
+              },
+              "height": {
+                "type": [
+                  "number",
+                  "string"
+                ]
+              },
+              "images": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "src": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              },
+              "metrics": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "label": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": [
+                        "number",
+                        "string",
+                        "boolean",
+                        "null"
+                      ]
+                    },
+                    "unit": {
+                      "type": "string"
+                    },
+                    "tone": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              },
+              "controls": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "slider",
+                        "number",
+                        "select",
+                        "boolean"
+                      ]
+                    },
+                    "min": {
+                      "type": "number"
+                    },
+                    "max": {
+                      "type": "number"
+                    },
+                    "step": {
+                      "type": "number"
+                    },
+                    "default": {
+                      "type": [
+                        "number",
+                        "string",
+                        "boolean"
+                      ]
+                    },
+                    "previewField": {
+                      "type": "string"
+                    },
+                    "previewOp": {
+                      "type": "string",
+                      "enum": [
+                        ">=",
+                        "<=",
+                        "=="
+                      ]
+                    },
+                    "options": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "value": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          }
+                        },
+                        "additionalProperties": true
+                      }
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              },
+              "candidates": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "chrom": {
+                      "type": "string"
+                    },
+                    "start": {
+                      "type": "integer"
+                    },
+                    "end": {
+                      "type": "integer"
+                    },
+                    "chrom2": {
+                      "type": "string"
+                    },
+                    "start2": {
+                      "type": "integer"
+                    },
+                    "end2": {
+                      "type": "integer"
+                    },
+                    "cell_id": {
+                      "type": "string"
+                    },
+                    "cells": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "note": {
+                      "type": "string"
+                    },
+                    "metrics": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean",
+                          "null"
+                        ]
+                      }
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              },
+              "actions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "variant": {
+                      "type": "string",
+                      "enum": [
+                        "primary",
+                        "secondary",
+                        "danger"
+                      ]
+                    },
+                    "confirm": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              },
+              "initialState": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": [
+                    "number",
+                    "string",
+                    "boolean",
+                    "null"
+                  ]
+                }
+              },
+              "data": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "transform": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              },
+              "encoding": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "plot": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            },
+            "additionalProperties": true
+          },
+          "artifact_id": {
+            "type": "string",
+            "description": "server-stored artifact id for a custom view"
+          },
+          "compare_mode": {
+            "type": "string",
+            "enum": [
+              "single",
+              "split",
+              "swipe",
+              "blend"
+            ]
+          },
+          "swipe": {
+            "type": "number"
+          },
+          "opacity": {
+            "type": "number"
+          },
+          "sync_locus": {
+            "type": "boolean"
+          },
+          "sync_selection": {
+            "type": "boolean"
+          },
+          "custom_state": {
+            "type": "object",
+            "description": "initial or updated state for the custom pane",
+            "additionalProperties": true
+          }
+        }
+      }
+    },
+    {
+      "name": "update_view",
+      "description": "Update an existing view's settings (e.g. custom spec, image_compare mode/swipe/opacity, locus/selection sync, or matrix scale_group).",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "pane"
+        ],
+        "properties": {
+          "pane": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "spec": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "vega-lite",
+                  "image_compare",
+                  "sandbox_html",
+                  "workbench"
+                ]
+              },
+              "title": {
+                "type": "string"
+              },
+              "subtitle": {
+                "type": "string"
+              },
+              "html": {
+                "type": "string"
+              },
+              "mark": {
+                "type": [
+                  "string",
+                  "object"
+                ]
+              },
+              "images": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "src": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              },
+              "metrics": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "label": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": [
+                        "number",
+                        "string",
+                        "boolean",
+                        "null"
+                      ]
+                    },
+                    "unit": {
+                      "type": "string"
+                    },
+                    "tone": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              },
+              "controls": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "slider",
+                        "number",
+                        "select",
+                        "boolean"
+                      ]
+                    },
+                    "min": {
+                      "type": "number"
+                    },
+                    "max": {
+                      "type": "number"
+                    },
+                    "step": {
+                      "type": "number"
+                    },
+                    "default": {
+                      "type": [
+                        "number",
+                        "string",
+                        "boolean"
+                      ]
+                    },
+                    "previewField": {
+                      "type": "string"
+                    },
+                    "previewOp": {
+                      "type": "string",
+                      "enum": [
+                        ">=",
+                        "<=",
+                        "=="
+                      ]
+                    },
+                    "options": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "value": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          }
+                        },
+                        "additionalProperties": true
+                      }
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              },
+              "candidates": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "chrom": {
+                      "type": "string"
+                    },
+                    "start": {
+                      "type": "integer"
+                    },
+                    "end": {
+                      "type": "integer"
+                    },
+                    "chrom2": {
+                      "type": "string"
+                    },
+                    "start2": {
+                      "type": "integer"
+                    },
+                    "end2": {
+                      "type": "integer"
+                    },
+                    "cell_id": {
+                      "type": "string"
+                    },
+                    "cells": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "note": {
+                      "type": "string"
+                    },
+                    "metrics": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean",
+                          "null"
+                        ]
+                      }
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              },
+              "actions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "variant": {
+                      "type": "string",
+                      "enum": [
+                        "primary",
+                        "secondary",
+                        "danger"
+                      ]
+                    },
+                    "confirm": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              },
+              "initialState": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": [
+                    "number",
+                    "string",
+                    "boolean",
+                    "null"
+                  ]
+                }
+              },
+              "data": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "transform": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              },
+              "encoding": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "plot": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            },
+            "additionalProperties": true
+          },
+          "artifact_id": {
+            "type": "string"
+          },
+          "compare_mode": {
+            "type": "string",
+            "enum": [
+              "single",
+              "split",
+              "swipe",
+              "blend"
+            ]
+          },
+          "swipe": {
+            "type": "number"
+          },
+          "opacity": {
+            "type": "number"
+          },
+          "sync_locus": {
+            "type": "boolean"
+          },
+          "sync_selection": {
+            "type": "boolean"
+          },
+          "scale_group": {
+            "type": "string"
+          },
+          "custom_state": {
+            "type": "object",
+            "description": "state patch for a custom pane",
+            "additionalProperties": true
+          }
+        }
+      }
+    },
+    {
+      "name": "get_custom_state",
+      "description": "Read the state of an open custom pane.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "pane": {
+            "type": "string"
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "set_custom_state",
+      "description": "Update the state of an open custom pane.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "pane": {
+            "type": "string"
+          },
+          "state": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "replace": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    {
+      "name": "refresh_dataset",
+      "description": "Refresh the open dataset summary from the server (after pushing/removing ephemeral overlays) and invalidate stale overlay caches.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "dataset_id": {
+            "type": "string"
           }
         }
       }
@@ -239,7 +923,7 @@
     },
     {
       "name": "color_by",
-      "description": "Colour all cells by a cell field (e.g. cell_type, rna.Nanog, if.H3K9me3).",
+      "description": "Colour all cells by a cell field (e.g. cell_type, rna.Nanog, if.H3K9me3, or an overlay cell_field).",
       "inputSchema": {
         "type": "object",
         "required": [
@@ -254,7 +938,7 @@
     },
     {
       "name": "capture_view",
-      "description": "Render one view (default: the active one) as PNG (default), SVG or PDF (editable vectors: lines, points and text); returns {data_base64, mime, format, width, height, filename, notes} (PNG also as png_base64).",
+      "description": "Render one view (default: the active one) as PNG (default), SVG or PDF (editable vectors: lines, points and text); returns {data_base64, mime, format, width, height, filename, notes} (PNG also as png_base64). Optionally include quantitative render diagnostics (`include_diagnostics`) or 3D orthographic presets (`camera_presets`).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -268,11 +952,189 @@
               "svg",
               "pdf"
             ]
+          },
+          "include_diagnostics": {
+            "type": "boolean"
+          },
+          "camera_presets": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "current",
+                "xy",
+                "xz",
+                "yz"
+              ]
+            }
           }
         }
       },
       "annotations": {
         "readOnlyHint": true
+      }
+    },
+    {
+      "name": "add_annotation",
+      "description": "Place a visual pin or box annotation across 3D, Matrix, Genome, Spatial, and Embedding views (synced over AG-UI STATE_DELTA and exported as editable vectors in SVG/PDF). Optionally jump to it with `focus: true`.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "label"
+        ],
+        "properties": {
+          "dataset_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "locus",
+              "matrix_box",
+              "cell",
+              "spatial_box",
+              "point_3d"
+            ]
+          },
+          "author": {
+            "type": "string",
+            "enum": [
+              "user",
+              "agent"
+            ]
+          },
+          "label": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string"
+          },
+          "chrom": {
+            "type": "string"
+          },
+          "start": {
+            "type": "integer"
+          },
+          "end": {
+            "type": "integer"
+          },
+          "chrom2": {
+            "type": "string"
+          },
+          "start2": {
+            "type": "integer"
+          },
+          "end2": {
+            "type": "integer"
+          },
+          "cell_id": {
+            "type": "string"
+          },
+          "cells": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "space": {
+            "type": "string",
+            "description": "'spatial:<key>:<region>' or 'embedding:<key>'"
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "x2": {
+            "type": "number"
+          },
+          "y2": {
+            "type": "number"
+          },
+          "position": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "focus": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    {
+      "name": "list_annotations",
+      "description": "List visual annotations on the open (or specified) dataset, optionally filtered by `author` or `kind`.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "dataset_id": {
+            "type": "string"
+          },
+          "author": {
+            "type": "string",
+            "enum": [
+              "user",
+              "agent"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "locus",
+              "matrix_box",
+              "cell",
+              "spatial_box",
+              "point_3d"
+            ]
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "remove_annotation",
+      "description": "Remove one visual annotation by `id` or clear all annotations on the dataset with `clear_all: true`.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "dataset_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "clear_all": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    {
+      "name": "focus_annotation",
+      "description": "Navigate locus, cell/group focus, and spatial section to a visual annotation by `id`.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "dataset_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          }
+        }
       }
     }
   ]

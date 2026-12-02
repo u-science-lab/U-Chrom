@@ -18,6 +18,7 @@ import math
 import os
 import secrets
 import stat
+import struct
 import sys
 import tempfile
 import time
@@ -29,7 +30,12 @@ from typing import Any, Dict, List, Optional, TextIO
 
 from . import __version__
 from .client import BrowserError, STATE_FILE, _capture_format, _default_url
-from .control import load_tools
+
+_TOOLS_PATH = Path(__file__).with_name("ui_tools.json")
+
+
+def _load_ui_tools_file() -> Dict[str, Any]:
+    return json.loads(_TOOLS_PATH.read_text(encoding="utf-8"))
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2024-11-05")
 MAX_SAFE_INT = (1 << 63) - 1
@@ -125,7 +131,15 @@ _SESSION_TOOLS: List[Dict[str, Any]] = [
                 "steps": {
                     "type": "array",
                     "description": "Ordered list of {action, args?} objects using ui_tools.json action names.",
-                    "items": {"type": "object"},
+                    "items": {
+                        "type": "object",
+                        "required": ["action"],
+                        "properties": {
+                            "action": {"type": "string"},
+                            "args": {"type": "object", "additionalProperties": True},
+                        },
+                        "additionalProperties": False,
+                    },
                 },
                 "page": {
                     "type": "string",
@@ -134,6 +148,166 @@ _SESSION_TOOLS: List[Dict[str, Any]] = [
             },
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
+    },
+]
+
+_STAGE3_TOOLS: List[Dict[str, Any]] = [
+    {
+        "name": "uchrom_push_overlay",
+        "description": "Add an ephemeral overlay to the dataset on the selected page.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["kind", "key"],
+            "properties": {
+                "page": {"type": "string"},
+                "kind": {"type": "string", "enum": ["cell_field", "track", "intervals", "matrix"]},
+                "key": {"type": "string"},
+                "label": {"type": "string"},
+                "matrix": {"type": "array", "items": {"type": "array", "items": {"type": ["number", "null"]}}},
+                "matrix_b64": {"type": "string"},
+                "by_chrom": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                            "starts": {"type": "array", "items": {"type": "integer"}},
+                            "ends": {"type": "array", "items": {"type": "integer"}},
+                            "matrix": {"type": "array", "items": {"type": "array", "items": {"type": ["number", "null"]}}},
+                            "matrix_b64": {"type": "string"},
+                        },
+                        "additionalProperties": True,
+                    },
+                },
+                "chrom": {"type": "string"},
+                "starts": {"type": "array", "items": {"type": "integer"}},
+                "ends": {"type": "array", "items": {"type": "integer"}},
+                "values": {"type": "array", "items": {"type": ["number", "string", "null"]}},
+                "cell_ids": {"type": "array", "items": {"type": "string"}},
+                "chroms": {"type": "array", "items": {"type": "string"}},
+                "rows": {"type": "array", "items": {"type": "array", "items": {"type": ["number", "string", "boolean", "null"]}}},
+                "columns": {"type": "array", "items": {"type": "string"}},
+                "value": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "uchrom_list_overlays",
+        "description": "List ephemeral overlays on the selected page dataset.",
+        "inputSchema": {"type": "object", "properties": {"page": {"type": "string"}}},
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "uchrom_remove_overlay",
+        "description": "Remove one ephemeral overlay.",
+        "inputSchema": {"type": "object", "required": ["key"], "properties": {
+            "page": {"type": "string"}, "key": {"type": "string"}, "kind": {"type": "string"},
+        }},
+    },
+    {
+        "name": "uchrom_clear_overlays",
+        "description": "Remove all ephemeral overlays from the selected page dataset.",
+        "inputSchema": {"type": "object", "properties": {"page": {"type": "string"}}},
+    },
+    {
+        "name": "uchrom_request_triage",
+        "description": "Open a researcher visual triage request.",
+        "inputSchema": {"type": "object", "required": ["title", "items"], "properties": {
+            "page": {"type": "string"}, "title": {"type": "string"},
+            "prompt": {"type": "string"},
+            "items": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["id"],
+                    "properties": {
+                        "id": {"type": "string"},
+                        "label": {"type": "string"},
+                        "chrom": {"type": "string"},
+                        "start": {"type": "integer"},
+                        "end": {"type": "integer"},
+                        "chrom2": {"type": "string"},
+                        "start2": {"type": "integer"},
+                        "end2": {"type": "integer"},
+                        "cell_id": {"type": "string"},
+                        "cells": {"type": "array", "items": {"type": "string"}},
+                        "score": {"type": "number"},
+                        "note": {"type": "string"},
+                        "metrics": {"type": "object", "additionalProperties": {"type": ["number", "string", "boolean", "null"]}},
+                    },
+                    "additionalProperties": True,
+                },
+            },
+            "auto_navigate": {"type": "boolean"}, "wait": {"type": "boolean"},
+            "timeout": {"type": "number"},
+        }},
+    },
+    {
+        "name": "uchrom_request_qc_gate",
+        "description": "Open a researcher QC parameter gate.",
+        "inputSchema": {"type": "object", "required": ["title", "controls"], "properties": {
+            "page": {"type": "string"}, "title": {"type": "string"},
+            "prompt": {"type": "string"},
+            "controls": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["key"],
+                    "properties": {
+                        "key": {"type": "string"},
+                        "label": {"type": "string"},
+                        "kind": {"type": "string", "enum": ["slider", "number", "select", "boolean"]},
+                        "min": {"type": "number"},
+                        "max": {"type": "number"},
+                        "step": {"type": "number"},
+                        "default": {"type": ["number", "string", "boolean"]},
+                        "preview_field": {"type": "string"},
+                        "preview_op": {"type": "string", "enum": [">=", "<=", "=="]},
+                        "options": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "additionalProperties": True,
+                },
+            },
+            "wait": {"type": "boolean"}, "timeout": {"type": "number"},
+        }},
+    },
+    {
+        "name": "uchrom_get_interrupt",
+        "description": "Read or wait for an interrupt result.",
+        "inputSchema": {"type": "object", "required": ["interrupt_id"], "properties": {
+            "page": {"type": "string"}, "interrupt_id": {"type": "string"},
+            "wait": {"type": "boolean"}, "timeout": {"type": "number"},
+        }},
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "uchrom_cancel_interrupt",
+        "description": "Cancel a pending researcher interrupt.",
+        "inputSchema": {"type": "object", "required": ["interrupt_id"], "properties": {
+            "page": {"type": "string"}, "interrupt_id": {"type": "string"},
+        }},
+    },
+    {
+        "name": "uchrom_get_agui_state",
+        "description": "Read canonical AG-UI workspace state for one page.",
+        "inputSchema": {"type": "object", "properties": {"page": {"type": "string"}}},
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "uchrom_poll_ui_events",
+        "description": "Read buffered custom UI events.",
+        "inputSchema": {"type": "object", "properties": {
+            "page": {"type": "string"}, "after_seq": {"type": "integer"}, "limit": {"type": "integer"},
+        }},
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "uchrom_wait_ui_event",
+        "description": "Wait for a custom UI event.",
+        "inputSchema": {"type": "object", "properties": {
+            "page": {"type": "string"}, "after_seq": {"type": "integer"},
+            "limit": {"type": "integer"}, "timeout": {"type": "number"},
+        }},
+        "annotations": {"readOnlyHint": True},
     },
 ]
 
@@ -514,7 +688,13 @@ class McpServer:
             headers={"Content-Type": "application/json"},
         )
         effective_timeout = self.timeout if timeout is None else timeout
-        sock_timeout = (float(effective_timeout) + 2.0) if path == "/api/control/actions" else max(0.001, float(effective_timeout))
+        parsed_path = urllib.parse.urlsplit(path)
+        query_timeout = urllib.parse.parse_qs(parsed_path.query).get("timeout", [None])[0]
+        slack_path = (parsed_path.path.startswith("/api/agui/interrupts")
+                      or parsed_path.path.startswith("/api/control/ui-events")
+                      or parsed_path.path == "/api/control/actions")
+        slack = float(query_timeout) if query_timeout is not None else float(effective_timeout)
+        sock_timeout = max(0.001, slack + 5.0) if slack_path else max(0.001, float(effective_timeout))
         try:
             with urllib.request.urlopen(req, timeout=sock_timeout) as resp:
                 raw = resp.read()
@@ -576,10 +756,11 @@ class McpServer:
                 return tools
         except (BrowserError, KeyError, TypeError, ValueError):
             pass
-        return load_tools()["tools"]
+        return _load_ui_tools_file()["tools"]
 
     def _build_tools(self) -> List[Dict[str, Any]]:
         tools: List[Dict[str, Any]] = [copy.deepcopy(t) for t in _SESSION_TOOLS]
+        tools.extend(copy.deepcopy(t) for t in _STAGE3_TOOLS)
         for raw in self._load_ui_tools():
             schema = copy.deepcopy(raw["inputSchema"])
             props = schema.setdefault("properties", {})
@@ -639,6 +820,114 @@ class McpServer:
             f"multiple browser pages are connected ({listed}); pass 'page' or call uchrom_bind_page",
             connected,
         )
+
+    def _resolve_page_and_dataset(self, explicit_page: Optional[str]) -> tuple[str, str]:
+        target_page = self._resolve_page(explicit_page)
+        state = self._request("GET", f"/api/control/state?{urllib.parse.urlencode({'page': target_page})}")
+        snapshot = state.get("state") if isinstance(state, dict) else None
+        dataset = snapshot.get("dataset") if isinstance(snapshot, dict) else None
+        if not isinstance(dataset, dict) or not dataset.get("id"):
+            resp = self._request("POST", "/api/control/actions", {
+                "name": "describe_workspace", "args": {}, "timeout": self.timeout, "page": target_page,
+            })
+            described = self._extract_action_result(resp, "describe_workspace")
+            dataset = described.get("dataset") if isinstance(described, dict) else None
+        if not isinstance(dataset, dict) or not dataset.get("id"):
+            raise ActionExecutionError(f"browser page {target_page!r} has no active dataset")
+        return target_page, str(dataset["id"])
+
+    @staticmethod
+    def _pack_matrix(data: Dict[str, Any]) -> Dict[str, Any]:
+        rows = data.get("matrix")
+        if not isinstance(rows, list) or not rows or len(rows) > 4096:
+            raise ValueError("matrix must contain 1..4096 rows")
+        size = len(rows)
+        values = []
+        for row in rows:
+            if not isinstance(row, list) or len(row) != size:
+                raise ValueError("matrix must be square")
+            for item in row:
+                if item is None:
+                    values.append(float("nan"))
+                elif isinstance(item, bool) or not isinstance(item, (int, float)) or not math.isfinite(float(item)):
+                    raise ValueError("matrix values must be finite numbers or null")
+                else:
+                    values.append(float(item))
+        try:
+            packed = struct.pack(f"<{size * size}f", *values)
+        except (OverflowError, struct.error):
+            raise ValueError("matrix values must fit finite little-endian float32 values") from None
+        data["matrix_b64"] = base64.b64encode(packed).decode("ascii")
+        data.pop("matrix", None)
+        return data
+
+    def _overlay_request(self, operation: str, args: Dict[str, Any], explicit_page: Optional[str]) -> Dict[str, Any]:
+        target_page, dataset_id = self._resolve_page_and_dataset(explicit_page)
+        base = f"/api/datasets/{urllib.parse.quote(dataset_id)}/overlays"
+        if operation == "push":
+            payload = dict(args)
+            if payload.get("kind") == "matrix":
+                if "matrix" in payload:
+                    payload = self._pack_matrix(payload)
+                elif "by_chrom" in payload:
+                    payload["by_chrom"] = {
+                        chrom: self._pack_matrix(dict(part)) if "matrix" in part else dict(part)
+                        for chrom, part in payload["by_chrom"].items()
+                    }
+            result = self._request("POST", base, payload)
+        elif operation == "list":
+            result = self._request("GET", base)
+            result = {"overlays": result}
+        elif operation == "remove":
+            key = urllib.parse.quote(str(args["key"]))
+            kind = args.get("kind")
+            query = "?" + urllib.parse.urlencode({"kind": kind}) if kind else ""
+            result = self._request("DELETE", f"{base}/{key}{query}")
+        else:
+            entries = self._request("GET", base)
+            removed, failed = [], []
+            for entry in entries:
+                key, kind = str(entry.get("key", "")), str(entry.get("kind", ""))
+                try:
+                    self._request("DELETE", f"{base}/{urllib.parse.quote(key)}?{urllib.parse.urlencode({'kind': kind})}")
+                    removed.append({"key": key, "kind": kind})
+                except BrowserError as exc:
+                    failed.append({"key": key, "kind": kind, "error": str(exc)})
+            result = {"dataset_id": dataset_id, "page": target_page, "removed": removed, "failed": failed}
+            refresh_error: Optional[str] = None
+            if removed:
+                try:
+                    self._request("POST", "/api/control/actions", {
+                        "name": "refresh_dataset", "args": {"dataset_id": dataset_id},
+                        "timeout": self.timeout, "page": target_page,
+                    })
+                except BrowserError as exc:
+                    refresh_error = str(exc)
+                    result["refresh_error"] = refresh_error
+            if failed or refresh_error is not None:
+                raise ActionExecutionError(json.dumps(result, ensure_ascii=False))
+        if operation in ("push", "remove"):
+            try:
+                self._request("POST", "/api/control/actions", {
+                    "name": "refresh_dataset", "args": {"dataset_id": dataset_id},
+                    "timeout": self.timeout, "page": target_page,
+                })
+            except BrowserError as exc:
+                raise ActionExecutionError(
+                    f"overlay {operation} applied on dataset {dataset_id}, "
+                    f"but page {target_page} refresh_dataset failed: {exc}"
+                ) from None
+        if isinstance(result, dict):
+            result.setdefault("page", target_page)
+        return result
+
+    def _ui_event_request(self, after_seq: int, limit: int, page: Optional[str],
+                          wait: bool = False, timeout: float = 25.0) -> Dict[str, Any]:
+        target_page = self._resolve_page(page)
+        params = {"page": target_page, "after_seq": after_seq, "limit": limit}
+        if wait:
+            params.update({"wait": "true", "timeout": timeout})
+        return self._request("GET", "/api/control/ui-events?" + urllib.parse.urlencode(params), timeout=timeout if wait else None)
 
     def wait_for_page(self, page: Optional[str] = None, wait_seconds: float = 10.0) -> Dict[str, Any]:
         if isinstance(wait_seconds, bool) or not isinstance(wait_seconds, (int, float)) or not math.isfinite(float(wait_seconds)):
@@ -856,6 +1145,44 @@ class McpServer:
 
             if name == "uchrom_batch":
                 return _tool_ok(self.execute_batch(arguments["steps"], explicit_page=arguments.get("page")))
+
+            if name in ("uchrom_push_overlay", "uchrom_list_overlays", "uchrom_remove_overlay", "uchrom_clear_overlays"):
+                operation = {"uchrom_push_overlay": "push", "uchrom_list_overlays": "list",
+                             "uchrom_remove_overlay": "remove", "uchrom_clear_overlays": "clear"}[name]
+                payload = {k: v for k, v in arguments.items() if k != "page"}
+                return _tool_ok(self._overlay_request(operation, payload, arguments.get("page")))
+
+            if name in ("uchrom_request_triage", "uchrom_request_qc_gate"):
+                target_page, dataset_id = self._resolve_page_and_dataset(arguments.get("page"))
+                kind = "triage" if name == "uchrom_request_triage" else "qc_gate"
+                body = {k: v for k, v in arguments.items() if k not in ("page", "wait", "timeout")}
+                body.update({"kind": kind, "page": target_page, "dataset_id": dataset_id,
+                             "wait": bool(arguments.get("wait", True)), "timeout": float(arguments.get("timeout", 300.0))})
+                return _tool_ok(self._request("POST", "/api/agui/interrupts", body,
+                                              timeout=body["timeout"] if body["wait"] else self.timeout))
+
+            if name in ("uchrom_get_interrupt", "uchrom_cancel_interrupt"):
+                target_page = self._resolve_page(arguments.get("page"))
+                interrupt_id = urllib.parse.quote(arguments["interrupt_id"])
+                if name == "uchrom_cancel_interrupt":
+                    q = urllib.parse.urlencode({"page": target_page})
+                    return _tool_ok(self._request("DELETE", f"/api/agui/interrupts/{interrupt_id}?{q}"))
+                wait = bool(arguments.get("wait", False))
+                timeout = float(arguments.get("timeout", 300.0))
+                query = urllib.parse.urlencode({"wait": str(wait).lower(), "timeout": timeout, "page": target_page})
+                return _tool_ok(self._request("GET", f"/api/agui/interrupts/{interrupt_id}?{query}",
+                                              timeout=timeout if wait else None))
+
+            if name in ("uchrom_get_agui_state", "uchrom_poll_ui_events", "uchrom_wait_ui_event"):
+                target_page = self._resolve_page(arguments.get("page"))
+                if name == "uchrom_get_agui_state":
+                    result = self._request("GET", "/api/control/state?" + urllib.parse.urlencode({"page": target_page}))
+                else:
+                    result = self._ui_event_request(
+                        int(arguments.get("after_seq", 0)), int(arguments.get("limit", 50)), target_page,
+                        wait=name == "uchrom_wait_ui_event", timeout=float(arguments.get("timeout", 25.0)),
+                    )
+                return _tool_ok(result)
 
             action = name.removeprefix("uchrom_")
             if action == "capture_view":

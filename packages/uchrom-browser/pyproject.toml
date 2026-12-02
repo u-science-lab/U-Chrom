@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "uchrom-browser"
-version = "0.1.0"
+version = "0.2.0"
 readme = "README.md"
 description = "The U-Chrom web browser: views of single-cell Hi-C, spatial Hi-C and chromatin tracing linked through the selected cells."
 license = "MIT"
@@ -18,6 +18,8 @@ dependencies = [
     "fastapi>=0.110",
     "uvicorn>=0.29",
     "fire>=0.6.0",
+    "ag-ui-protocol>=1.0.0",
+    "jsonpatch>=1.33",
 ]
 
 [project.optional-dependencies]

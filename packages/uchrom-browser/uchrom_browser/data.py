@@ -14,6 +14,7 @@ import re
 import struct
 import threading
 import warnings
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -22,6 +23,7 @@ import numpy as np
 import pandas as pd
 
 from chromdata import ChromData
+from . import overlays as _ov
 
 DEFAULT_MAX_POINTS = 5_000_000
 #: a backed store with more spots than this is never read whole by the browser: summaries come from its index,
@@ -174,6 +176,34 @@ class Dataset:
     cd: ChromData
     _cache: Dict[str, Any] = field(default_factory=dict, repr=False)
     _groups: Dict[str, Dict[str, Any]] = field(default_factory=dict, repr=False)
+    _overlays: "OrderedDict[Tuple[str, str], Dict[str, Any]]" = field(default_factory=OrderedDict, repr=False)
+    _artifacts: "OrderedDict[str, Dict[str, Any]]" = field(default_factory=OrderedDict, repr=False)
+    _overlay_bytes: int = 0
+    _overlay_rev: int = 0
+    max_overlay_bytes: int = _ov.OVERLAY_MAX_BYTES
+    _overlay_lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
+
+    # ------------------------------------------------------------------
+    # Ephemeral in-memory overlays & custom-view artifacts
+    # ------------------------------------------------------------------
+
+    def upsert_overlay(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return _ov.upsert_overlay(self, payload)
+
+    def list_overlays(self) -> List[Dict[str, Any]]:
+        return _ov.list_overlays(self)
+
+    def remove_overlay(self, key: str, kind: Optional[str] = None) -> Dict[str, Any]:
+        return _ov.remove_overlay(self, key, kind)
+
+    def upsert_artifact(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return _ov.upsert_artifact(self, payload)
+
+    def get_artifact(self, artifact_id: str) -> Dict[str, Any]:
+        return _ov.get_artifact(self, artifact_id)
+
+    def remove_artifact(self, artifact_id: str) -> Dict[str, Any]:
+        return _ov.remove_artifact(self, artifact_id)
 
     # ------------------------------------------------------------------
     # Cached per-spot arrays
@@ -480,6 +510,8 @@ class Dataset:
             "point_sets": self.point_sets(),
             "spatial": self.spatial(),
             "cells_overlap": self.cells_overlap(),
+            "overlay_revision": int(self._overlay_rev),
+            "overlays": self.list_overlays(),
         }
 
     def cells_overlap(self, n: int = 12) -> bool:
@@ -653,10 +685,24 @@ class Dataset:
                 out.append({"name": str(col), "group": group, "label": label, "kind": "numeric",
                             "min": float(valid.min()), "max": float(valid.max()),
                             "n_valid": int(len(valid))})
+            with self._overlay_lock:
+                for (kind, _), rec in self._overlays.items():
+                    if kind == "cell_field":
+                        out.append(dict(rec["descriptor"]))
             self._cache["cell_fields"] = out
         return self._cache["cell_fields"]
 
     def cell_values(self, field: str) -> Dict[str, Any]:
+        with self._overlay_lock:
+            ov = self._overlays.get(("cell_field", field))
+            if ov is not None:
+                self._overlays.move_to_end(("cell_field", field))
+            if ov is not None:
+                if ov["field_kind"] == "category":
+                    return {"field": field, "kind": "category", "cell_ids": list(ov["cell_ids"]),
+                            "values": list(ov["values"]), "overlay": True}
+                return {"field": field, "kind": "numeric", "cell_ids": list(ov["cell_ids"]),
+                        "values": [None if not np.isfinite(v) else _num(v) for v in ov["array"]], "overlay": True}
         table = self._cells_table()
         info = next((f for f in self.cell_fields() if f["name"] == field), None)
         if info is None:
@@ -670,18 +716,24 @@ class Dataset:
 
     def cell_info(self, cell_id: str) -> Dict[str, Any]:
         table = self._cells_table()
-        if str(cell_id) not in table.index:
+        sid = str(cell_id)
+        if sid not in table.index and sid not in self.known_cells():
             raise KeyError(cell_id)
-        row = table.loc[str(cell_id)]
         fields = {}
-        for col, val in row.items():
-            if isinstance(val, (float, np.floating)) and not np.isfinite(val):
-                fields[str(col)] = None
-            elif isinstance(val, (int, float, np.integer, np.floating)):
-                fields[str(col)] = _num(val)
-            else:
-                fields[str(col)] = str(val)
-        return {"cell_id": str(cell_id), "fields": fields}
+        if sid in table.index:
+            row = table.loc[sid]
+            for col, val in row.items():
+                if isinstance(val, (float, np.floating)) and not np.isfinite(val):
+                    fields[str(col)] = None
+                elif isinstance(val, (int, float, np.integer, np.floating)):
+                    fields[str(col)] = _num(val)
+                else:
+                    fields[str(col)] = str(val)
+        with self._overlay_lock:
+            for (kind, key), rec in self._overlays.items():
+                if kind == "cell_field" and sid in rec["by_cell"]:
+                    fields[key] = rec["by_cell"][sid]
+        return {"cell_id": sid, "fields": fields}
 
     # ------------------------------------------------------------------
     # Cell groups: a category of a cell field, or a registered cell list
@@ -736,8 +788,19 @@ class Dataset:
             return cells
         if group.startswith("field:"):
             field, sep, value = group[len("field:"):].partition("=")
+            if not sep:
+                raise KeyError(f"group {group!r}: no cell field {field!r}")
+            with self._overlay_lock:
+                ov = self._overlays.get(("cell_field", field))
+                if ov is not None:
+                    self._overlays.move_to_end(("cell_field", field))
+                    cells = [str(cid) for cid in ov["cell_ids"]
+                             if ov["by_cell"].get(cid) is not None and str(ov["by_cell"][cid]) == value]
+                    if not cells:
+                        raise LookupError(f"group {group!r} has no cells")
+                    return cells
             table = self._cells_table()
-            if not sep or field not in table.columns:
+            if field not in table.columns:
                 raise KeyError(f"group {group!r}: no cell field {field!r}")
             col = table[field]
             cells = [str(c) for c, v in zip(table.index, col) if not pd.isna(v) and str(v) == value]
@@ -996,6 +1059,29 @@ class Dataset:
             p = Path(self.path).parent / p
         return p
 
+    def _base_track_names(self) -> set:
+        names = set()
+        for table in (self.cd.bin_tracks, self.cd.spot_tracks):
+            dtypes = table.dtypes
+            for c in table.columns:
+                if pd.api.types.is_numeric_dtype(dtypes[c]):
+                    names.add(str(c))
+        names.update(self._cell_bin_tracks().keys())
+        return names
+
+    def _base_interval_keys(self) -> set:
+        keys = set()
+        for key, val in list(self.cd.intervals.items()) + list(self.cd.results.items()):
+            if isinstance(val, pd.DataFrame) and {"chrom", "start", "end"} <= set(val.columns):
+                keys.add(str(key))
+        return keys
+
+    def _base_contact_map_keys(self) -> set:
+        keys = set(self._embedded_maps().keys())
+        for family in ("linked_cool", "linked_scool"):
+            keys.update(self._link_records(family).keys())
+        return keys
+
     def track_names(self) -> List[Dict[str, Any]]:
         """Numeric tracks: ``level`` is ``"bin"`` (``cd.bin_tracks``, one
         value per locus), ``"spot"`` (``cd.spot_tracks``, per spot) or
@@ -1010,6 +1096,10 @@ class Dataset:
         for name, t in self._cell_bin_tracks().items():
             out.append({"name": name, "level": "cell_bin", "grid": name, "label": t["label"],
                         "resolution": t["resolution"], "n_cells": t["n_cells"]})
+        with self._overlay_lock:
+            for (kind, _), rec in self._overlays.items():
+                if kind == "track":
+                    out.append(dict(rec["descriptor"]))
         return out
 
     # ---- cell x bin matrices (uns['linked_bin_matrices']: linked AnnData, var bin_id -> bins) ----
@@ -1144,6 +1234,8 @@ class Dataset:
         grids = {known[n]["grid"] for n in names}
         if len(grids) > 1:
             raise ValueError(f"tracks on different bins cannot be requested together: {sorted(grids)}")
+        if names and known[names[0]]["level"] == "overlay":
+            return _ov.slice_overlay_tracks(self, names, chrom, start, end, group=group)
         if names and known[names[0]]["level"] == "cell_bin":
             _one_scope(cell_id, group)
             out_vals, sel, n = {}, None, None
@@ -1178,7 +1270,12 @@ class Dataset:
         }
 
     def _interval_table(self, key: str) -> Optional[pd.DataFrame]:
-        """``cd.intervals[key]`` (typed) first, else a ``cd.results`` table."""
+        """``cd.intervals[key]`` (typed) first, else a ``cd.results`` table, else overlay."""
+        with self._overlay_lock:
+            ov = self._overlays.get(("intervals", key))
+            if ov is not None:
+                self._overlays.move_to_end(("intervals", key))
+                return ov["df"]
         df = self.cd.intervals.get(key)
         if df is None:
             df = self.cd.results.get(key)
@@ -1195,6 +1292,11 @@ class Dataset:
                 kind = val.attrs.get("kind") if key in self.cd.intervals else None
                 out.append({"key": str(key), "n": int(len(val)), "kind": kind})
                 seen.add(key)
+        with self._overlay_lock:
+            for (kind, key), rec in self._overlays.items():
+                if kind == "intervals" and key not in seen:
+                    out.append(dict(rec["descriptor"]))
+                    seen.add(key)
         return out
 
     def cluster_tables(self) -> List[Dict[str, Any]]:
@@ -1386,6 +1488,21 @@ class Dataset:
                         out.append({"key": key, "kind": "error", "label": str(rec.get("label") or key),
                                     "error": f"{type(exc).__name__}: {exc}", "resolutions": [],
                                     "chroms": [], "per_cell": False, "n_cells": 0})
+            with self._overlay_lock:
+                for (kind, key), rec in self._overlays.items():
+                    if kind == "matrix":
+                        out.append({
+                            "key": key,
+                            "kind": "overlay",
+                            "label": rec["label"],
+                            "resolutions": list(rec["resolutions"]),
+                            "chroms": list(rec["chroms"]),
+                            "per_cell": False,
+                            "n_cells": 0,
+                            "overlay": True,
+                            "value_kind": rec["value_kind"],
+                            "revision": int(rec["revision"]),
+                        })
             self._cache["contact_maps"] = out
         return self._cache["contact_maps"]
 
@@ -1428,6 +1545,10 @@ class Dataset:
         info = next((m for m in self.contact_maps() if m["key"] == key and m["kind"] != "error"), None)
         if info is None:
             raise KeyError(key)
+        if info.get("overlay"):
+            if group is not None:
+                raise ValueError(f"contact map {key!r} is not per-cell: a group needs a per-cell (.scool) map")
+            return _ov.slice_overlay_matrix(self, key, chrom, start, end, encode_matrix, _pool_square)
         if info.get("embedded"):
             # no cooler here: importing it creates multiprocessing semaphores, which a sandboxed container (Cloudflare
             # Containers) does not have; embedded maps are read straight from Zarr
@@ -2630,14 +2751,16 @@ def decode_geometry(buf: bytes) -> Dict[str, Any]:
 class DatasetStore:
     """Thread-safe registry of loaded datasets."""
 
-    def __init__(self):
+    def __init__(self, max_overlay_bytes: int = _ov.OVERLAY_MAX_BYTES):
         self._lock = threading.Lock()
         self._datasets: Dict[str, Dataset] = {}
         self._next = 1
+        self.max_overlay_bytes = int(max_overlay_bytes)
 
     def add(self, cd: ChromData, name: str, path: Optional[str] = None) -> Dataset:
         with self._lock:
-            ds = Dataset(id=f"d{self._next}", name=name, path=path, cd=cd)
+            ds = Dataset(id=f"d{self._next}", name=name, path=path, cd=cd,
+                         max_overlay_bytes=self.max_overlay_bytes)
             self._next += 1
             self._datasets[ds.id] = ds
         return ds

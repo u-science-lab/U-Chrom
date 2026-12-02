@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import sys
+import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -182,6 +183,31 @@ def _build_parser(prog: str = "uchrom-web") -> _JsonArgumentParser:
     g_batch.add_argument("--steps-json", default=None, help="JSON array of {action, args?} step objects")
     g_batch.add_argument("--steps-file", default=None, help="Path to a JSON file containing an array of {action, args?} step objects")
 
+    sub.add_parser("state", parents=[common], help="Read canonical AG-UI state for the selected page")
+    p_overlays = sub.add_parser("overlays", parents=[common], help="Manage ephemeral dataset overlays")
+    overlay_sub = p_overlays.add_subparsers(dest="overlay_command", required=True)
+    overlay_sub.add_parser("list", parents=[common])
+    p_push = overlay_sub.add_parser("push", parents=[common])
+    p_push.add_argument("--json", dest="json_args", required=True)
+    p_remove = overlay_sub.add_parser("remove", parents=[common])
+    p_remove.add_argument("key")
+    p_remove.add_argument("--kind")
+    overlay_sub.add_parser("clear", parents=[common])
+
+    p_events = sub.add_parser("events", parents=[common], help="Poll or wait for custom UI events")
+    event_sub = p_events.add_subparsers(dest="events_command", required=True)
+    p_poll = event_sub.add_parser("poll", parents=[common])
+    p_poll.add_argument("--after-seq", type=int, default=0)
+    p_poll.add_argument("--limit", type=int, default=50)
+    p_event_wait = event_sub.add_parser("wait", parents=[common])
+    p_event_wait.add_argument("--after-seq", type=int, default=0)
+    p_event_wait.add_argument("--limit", type=int, default=50)
+    p_event_wait.add_argument("--wait-seconds", type=float, default=25.0)
+
+    for name in ("triage", "qc-gate"):
+        item = sub.add_parser(name, parents=[common])
+        item.add_argument("--json", dest="json_args", required=True)
+
     return parser
 
 
@@ -265,6 +291,46 @@ def _dispatch(args: argparse.Namespace, srv: McpServer, state_path: Path, bindin
         return _execute_action(srv, "describe_workspace", {}, explicit_page), EXIT_OK
     if cmd == "selection":
         return _execute_action(srv, "get_selection", {}, explicit_page), EXIT_OK
+
+    if cmd == "state":
+        target_page = srv._resolve_page(explicit_page)
+        query = urllib.parse.urlencode({"page": target_page})
+        return srv._request("GET", f"/api/control/state?{query}"), EXIT_OK
+
+    if cmd == "overlays":
+        payload: Dict[str, Any] = {}
+        operation = args.overlay_command
+        if operation == "push":
+            try:
+                payload = _json_loads_strict(args.json_args)
+            except (json.JSONDecodeError, ValueError) as exc:
+                raise _CliUsageError(f"invalid --json payload: {exc}") from None
+            if not isinstance(payload, dict):
+                raise _CliUsageError("--json must decode to a JSON object")
+        elif operation == "remove":
+            payload = {"key": args.key, "kind": args.kind}
+        return srv._overlay_request(operation, payload, explicit_page), EXIT_OK
+
+    if cmd == "events":
+        return srv._ui_event_request(
+            args.after_seq, args.limit, explicit_page,
+            wait=args.events_command == "wait",
+            timeout=args.wait_seconds if args.events_command == "wait" else 25.0,
+        ), EXIT_OK
+
+    if cmd in ("triage", "qc-gate"):
+        try:
+            payload = _json_loads_strict(args.json_args)
+        except (json.JSONDecodeError, ValueError) as exc:
+            raise _CliUsageError(f"invalid --json payload: {exc}") from None
+        if not isinstance(payload, dict):
+            raise _CliUsageError("--json must decode to a JSON object")
+        target_page, dataset_id = srv._resolve_page_and_dataset(explicit_page)
+        payload.update({"kind": "triage" if cmd == "triage" else "qc_gate",
+                        "page": target_page, "dataset_id": dataset_id})
+        eff_timeout = float(payload.setdefault("timeout", srv.timeout))
+        request_timeout = eff_timeout if payload.get("wait", True) else srv.timeout
+        return srv._request("POST", "/api/agui/interrupts", payload, timeout=request_timeout), EXIT_OK
 
     if cmd == "capture":
         cap_args: Dict[str, Any] = {}
