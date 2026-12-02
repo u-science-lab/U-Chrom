@@ -195,6 +195,17 @@ def test_tools_list_dynamic_and_offline_fallback(server):
         "uchrom_bind_page",
         "uchrom_wait_for_page",
         "uchrom_batch",
+        "uchrom_push_overlay",
+        "uchrom_list_overlays",
+        "uchrom_remove_overlay",
+        "uchrom_clear_overlays",
+        "uchrom_request_triage",
+        "uchrom_request_qc_gate",
+        "uchrom_get_interrupt",
+        "uchrom_cancel_interrupt",
+        "uchrom_get_agui_state",
+        "uchrom_poll_ui_events",
+        "uchrom_wait_ui_event",
     }
 
     for url in (server, "http://127.0.0.1:1"):
@@ -219,6 +230,26 @@ def test_tools_list_dynamic_and_offline_fallback(server):
             elif "annotations" in raw:
                 assert tool["annotations"] == raw["annotations"]
         assert "path" in by_name["uchrom_capture_view"]["inputSchema"]["properties"]
+
+        def _assert_strict_schema_hygiene(node, loc):
+            if not isinstance(node, dict):
+                return
+            t = node.get("type")
+            types = [t] if isinstance(t, str) else list(t) if isinstance(t, list) else []
+            if "array" in types:
+                assert "items" in node, f"{loc}: array schema must define 'items'"
+                _assert_strict_schema_hygiene(node["items"], f"{loc}[]")
+            if "object" in types and len(types) == 1:
+                assert "properties" in node or "additionalProperties" in node, (
+                    f"{loc}: object schema must define 'properties' or 'additionalProperties'"
+                )
+            for k, sub in (node.get("properties") or {}).items():
+                _assert_strict_schema_hygiene(sub, f"{loc}.{k}")
+            if isinstance(node.get("additionalProperties"), dict):
+                _assert_strict_schema_hygiene(node["additionalProperties"], f"{loc}.*")
+
+        for tname, tdef in by_name.items():
+            _assert_strict_schema_hygiene(tdef["inputSchema"], tname)
 
 
 def test_single_page_status_actions_capture_and_schema_validation(server, tmp_path):
