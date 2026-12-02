@@ -633,6 +633,9 @@ uchrom-web [--url URL] [--page ID] [--timeout 30] [--pretty] <command> ...
 ```
 
 - **Subcommands**: `doctor`, `pages [--no-probe]`, `bind [PAGE|--clear]`, `wait [--wait-seconds S]`, `tools [--schema ACTION]`, `describe`, `selection`, `capture [--pane ...] [--out ...] [--format png|svg|pdf]`, `call ACTION [--json '{...}']`, `batch (--steps-json JSON | --steps-file PATH)`, `mcp ...`.
+- `state` reads the canonical workspace snapshot. `overlays list`, `overlays push --json JSON`, `overlays remove KEY [--kind KIND]`, and `overlays clear` operate on the selected page's dataset.
+- `events poll [--after-seq N] [--limit N]` reads buffered events. `events wait` takes the same options and adds `--wait-seconds S` (default 25).
+- `triage --json JSON` takes `title` and `items`. `qc-gate --json JSON` takes `title` and `controls`. Both support `wait` and `timeout` in the object.
 - **Tab binding state**: `bind` updates `{url: page}` under a file lock in `$UCHROM_WEB_STATE` (default `$XDG_CACHE_HOME/uchrom/web.json`, `0600` file, symlinks refused); `--page` overrides per invocation.
 - **Output & exit codes**: normal commands write strict JSON (`allow_nan=False`) to `stdout` on success (`0`) or structured `{ok: false, code, error}` JSON to `stderr` on non-zero exits (`2` invalid CLI args/schema, `3` browser server or page unreachable/timeout, `4` multi-tab ambiguity or disconnected target/bound tab with `connected_pages`, `5` browser execution or file-write error). Exception: `doctor` writes its diagnostic JSON (`{ok, code, ...}`) to `stdout` on both `0` and `3`.
 
@@ -651,3 +654,72 @@ uchrom-web mcp --doctor [--url ...]
 - **Browser actions**: every tool from `GET /api/control/tools` (falling back to `ui_tools.json` when offline) is exposed as `uchrom_<name>` with an optional `page` argument and strict schema + finite 64-bit numeric validation before dispatch.
 - **Multi-tab safety**: actions resolve `page` explicitly, else the session's `bound_page` (erroring without failover if that tab closes), else the single connected page — refusing when 0 or 2+ pages are connected.
 - **`uchrom_capture_view`**: accepts optional `path` (non-existing destination; no `..`, symlinks, or conflicting extension; written using `dir_fd` + `O_NOFOLLOW` + `O_CREAT|O_EXCL`, defaults to a private `0700` temp directory where callers manage temp cleanup) and returns `{path, pane, format, width, height, bytes, sha256, notes, page}` with no base64 payload.
+- `uchrom_push_overlay`, `uchrom_list_overlays`, `uchrom_remove_overlay`, and `uchrom_clear_overlays` resolve the target page before looking up its dataset. Matrix pushes accept square JSON `matrix` rows (`null` for missing values) or little-endian float32 `matrix_b64`, including entries in `by_chrom`.
+- `uchrom_request_triage` (`title`, `items`) and `uchrom_request_qc_gate` (`title`, `controls`) open page- and dataset-bound interrupts. Both accept `wait` and `timeout`. `uchrom_get_interrupt` and `uchrom_cancel_interrupt` take `interrupt_id`.
+- `uchrom_get_agui_state`, `uchrom_poll_ui_events`, and `uchrom_wait_ui_event` take optional `page`. The event tools accept `after_seq` and `limit`. The wait tool also accepts `timeout` in seconds.
+
+## Ephemeral Overlays & Artifacts
+
+Computed results and custom view payloads live exclusively in bounded server memory (`128 MiB` local default, `16 MiB` per hosted session with LRU eviction; oversized single payloads return `413`). Source `.chromdata.zarr` stores on disk are never modified. Endpoints are cookie-session isolated when hosted.
+
+### `GET /api/datasets/{id}/overlays` · `POST /api/datasets/{id}/overlays` · `DELETE /api/datasets/{id}/overlays/{key}?kind=`
+
+- `POST`: register or replace an in-memory overlay (`kind`: `"cell_field"` | `"track"` | `"intervals"` | `"matrix"`, `key`, optional `label`). Matrix overlays accept base64 float32 square arrays (`matrix_b64`, `starts`, `ends`, `chrom` / `by_chrom`, `value`: `"distance"` | `"count"` | `"balanced"` | `"contact_frequency"` | `"log2_ratio"` | `"diff"` | `"zscore"`). Updates dataset `overlay_revision` and merges overlays into `cell_fields`, `tracks`, `interval_tables`, and `contact_maps`. Returns overlay descriptor plus updated `summary`.
+- `GET`: list active overlay descriptors for the dataset.
+- `DELETE`: remove an overlay by `key` (and optional `kind` disambiguator); increments `overlay_revision`.
+
+### `POST /api/datasets/{id}/artifacts` · `GET /api/datasets/{id}/artifacts/{artifact_id}` · `DELETE /api/datasets/{id}/artifacts/{artifact_id}`
+
+Store and fetch larger JSON specifications for `'custom'` panes (`"vega-lite"`, `"image_compare"`, `"sandbox_html"`, `"workbench"`), sharing the dataset's bounded overlay memory budget.
+
+## AG-UI State Sync, Activity & Extensions
+
+All `/api/control/*` and `/api/agui/*` routes return `403` when running in hosted atlas mode.
+
+### `POST /api/control/state` · `GET /api/control/state?page=<id>`
+
+- `POST`: body `{"page", "revision", "state"}`. Rejects stale or equal per-page `revision` (`{"accepted": false}`), stores the latest canonical workspace snapshot, computes an RFC 6902 JSON Patch diff against the previous state for that page, and emits `STATE_DELTA` over `/api/agui/events`.
+- `GET`: latest synced snapshot `{"page", "revision", "state"}`.
+
+### `POST /api/control/ui-events` · `GET /api/control/ui-events`
+
+- `POST` takes a connected `page` and `name`, with optional `pane`, `dataset_id`, `action_id`, `label`, `custom_state`, and `payload`. Event names match `[a-zA-Z0-9_.-]{1,64}`. The server validates state and payload as safe, finite JSON and caps the encoded event at 32 KiB. It returns the event with `event_id`, page-local `seq`, and `timestamp`, buffers the most recent 100 events per page, and publishes an AG-UI `CUSTOM` event whose `value` is the event record.
+- `GET` accepts `page`, `after_seq=0`, `wait=false`, `timeout=25` seconds, and `limit=50`. Omit `page` when exactly one page is connected. The result is `{page, events, next_seq}` with up to `limit` buffered events after `after_seq`. To drain a limited batch, continue with the last processed event's `seq`. With `wait=true`, an empty result waits for a new event.
+- These routes return `409` for missing, ambiguous, or disconnected targets, `422` for invalid input, `413` for an oversized event, and `504` when a wait expires. Python clients use `ws.poll_ui_events(...)` and `ws.wait_ui_event(...)`.
+
+### `GET /api/agui/capabilities` · `GET /api/agui/events?page=<id>&thread_id=<tid>`
+
+Powered by official `ag-ui-protocol` v1.0 (`ag_ui.core` + `ag_ui.encoder.EventEncoder`) and `jsonpatch`:
+
+- `GET /api/agui/capabilities`: returns U-Chrom's validated `AgentCapabilities` (`state`, `tools`, `humanInTheLoop`).
+- `GET /api/agui/events`: AG-UI 1.0 `text/event-stream` emitting `RUN_STARTED`, `STATE_SNAPSHOT`, RFC 6902 `STATE_DELTA`, `TOOL_CALL_START`, `TOOL_CALL_RESULT`, `ACTIVITY_SNAPSHOT`, `ACTIVITY_DELTA`, `RUN_FINISHED` (`RunFinishedInterruptOutcome`), and `CUSTOM`. Connected Python clients consume it via `ws.subscribe()`.
+
+### `POST /api/agui/activity`
+
+Body `{"id", "status": "running" | "done" | "error", "text", "hint?", "page?"}`. Drives the browser's non-blocking activity indicator and broadcasts `ACTIVITY_SNAPSHOT` / `ACTIVITY_DELTA` events (`ws.activity(...)`).
+
+### Custom Panes and Pane State
+
+- `open_view(type="custom", spec=…)` or `open_view(type="custom", artifact_id=…)` returns the pane ID. Use `update_view(pane=…, spec=…)` to update it in place. Python provides `ws.open_custom_view(spec)` and `ws.open_workbench(spec)`.
+- `vega-lite` accepts inline or local data and can bind rows to cell selection and locus. `image_compare` supports `single`, `split`, `swipe`, and `blend`.
+- `workbench` can contain `metrics`, `controls`, `initialState`, a Vega-Lite `plot`, `candidates`, and `actions`. Controls can be `slider`, `number`, `boolean`, or `select`. A `previewField` with `previewOp` (`>=`, `<=`, or `==`) displays a cell-match count. Primitive state keys are exposed to the plot as `workbench_<sanitizedKey>` signals (non-alphanumeric characters normalized to `_`). Clicking a candidate focuses its genomic interval or cells, and its pin button creates a user annotation. An action emits `uchrom.ui.action` with its `action_id`, pane state, and payload.
+- `sandbox_html` loads an opaque-origin iframe with `sandbox="allow-scripts"` and a CSP that blocks external fetches. Its `window.uchrom` bridge provides `getState()`, `onState(callback)` (returns an unsubscribe function), `setState(patch)`, `emit(name, payload)`, `selectCells(cells, name?)`, `focus({cell, group})`, `setLocus(chrom, start, end)`, and `annotate(pin)`. Snapshots include the dataset and pane IDs, focus, selection, locus, annotations, custom state, and theme. The host checks the originating iframe and binds writes and events to its page, dataset, and pane.
+- `get_custom_state(pane=…)` and `set_custom_state(state=…, pane=…, replace=false)` return `{dataset_id, pane, state}`. The pane defaults to the active one. Writes merge by default, accept JSON objects up to 64 KiB after merging, appear in canonical `state.custom_state` keyed by pane ID, and sync via `STATE_DELTA`. Closing the pane clears its state.
+
+### Scale Locking and Visual Diagnostics
+
+- `open_view` accepts `scale_group` on `matrix` panes and `genome` `contacts`/`distance`/`track` rows. `refresh_dataset` invalidates stale overlay caches.
+- Workbench captures include displayed metric and control text and vector Vega graphics. Interactive controls are skipped. The contents of sandbox iframes are outside the pane capture.
+- `capture_view` accepts `include_diagnostics=true` (returning per-row `effective_ranges`, `nan_fraction`, `clipped_low_fraction`, `clipped_high_fraction`, `canvas_non_bg_fraction`, 3D `camera`, and threshold `warnings`) and `camera_presets=["current","xy","xz","yz"]` for lossless multi-angle 3D captures (restoring exact camera position and quaternion).
+
+### `POST /api/agui/interrupts` · `GET /api/agui/interrupts` · `POST /api/agui/interrupts/{id}/resolve` · `DELETE /api/agui/interrupts/{id}`
+
+Human-in-the-loop (HITL) visual triage queues (`kind="triage"`, `items` up to 200) and interactive QC gates (`kind="qc_gate"`, `controls` up to 32) bound to a specific browser `page` and `dataset_id`.
+
+- `POST /api/agui/interrupts`: opens a non-modal dock on the target page (`event: interrupt`), emits AG-UI `RUN_FINISHED(outcome="interrupt")` on `/api/agui/events`, and awaits researcher submission when `wait=true` (`504` on timeout; immediate `status="cancelled", reason="page_disconnected"` if the owning page closes). `GET` and `DELETE /api/agui/interrupts/{id}` also accept optional `?page=<id>` ownership verification (`409` on mismatch).
+- `POST /api/agui/interrupts/{id}/resolve`: validates `page` ownership (`409` on cross-tab mismatch), settles the interrupt atomically once, emits AG-UI `RUN_STARTED` (resume), and returns normalized `decisions` (`accepted_ids`, `rejected_ids`, `unsure_ids`) or `values`.
+- `DELETE /api/agui/interrupts/{id}`: cancels a pending interrupt and dismisses the dock on the page.
+
+### Bidirectional Visual Annotations (`ui_tools.json`)
+
+- `add_annotation`, `list_annotations`, `remove_annotation`, and `focus_annotation` manage cross-view visual pins and boxes (`locus`, `matrix_box`, `cell`, `spatial_box`, `point_3d`, up to 200 per dataset), projected across 3D (`entry.placed` coordinates), Matrix (`yOff`-aware), Genome (`triangle`/`window`/`square`), Spatial (`yDown`-aware), and Embedding views, synced over `STATE_DELTA`, and exported as editable vectors in SVG/PDF.

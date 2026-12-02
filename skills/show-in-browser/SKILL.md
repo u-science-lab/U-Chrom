@@ -17,6 +17,10 @@ uchrom-web doctor
 uchrom-web pages
 uchrom-web bind <page_id>                  # required when 2+ browser tabs are open
 uchrom-web selection                       # read researcher's lassoed / focused cells
+uchrom-web state                           # read canonical workspace state
+uchrom-web overlays list                   # see ephemeral results on the selected dataset
+uchrom-web events poll --after-seq 0        # read buffered custom pane events
+uchrom-web events wait --after-seq 0        # wait for researcher interaction
 uchrom-web call set_locus --json '{"chrom":"chr15","start":3000000,"end":33000000}'
 uchrom-web call open_view --json '{"type":"stats","stats":"rg","chrom_scope":"locus","compare_groups":["g123","field:cell_type=Granule"]}'
 uchrom-web batch --steps-json '[{"action":"arrange","args":{"layout":"grid"}},{"action":"capture_view","args":{"path":"overview.svg"}}]'
@@ -40,11 +44,21 @@ cd = ws.dataset()                    # the same ChromData, for analysis
 | `open_view(type, cells=…, rows=[…], stats=…, chrom_scope="all"|"locus"|"window", source=…, rg_unit="trace"|"cell", compare_groups=[…], field_x, field_y, embedding)` | new view (`stats`: `rg \| scaling \| ps \| hist \| scatter`, `source`: contact-map key for `ps` or matrix); returns `{"pane": id}` |
 | `arrange(layout="grid")`, `show_view(pane)`, `close_view(pane)` | layout |
 | `color_by(field)` | colour cells by a field |
+| `open_view(type="custom", spec=…)` / `update_view(pane=…, spec=…)` | open or update a custom pane |
+| `get_custom_state(pane=…)` / `set_custom_state(pane=…, state=…, replace=False)` | read or merge pane state, or replace it with `replace=True` |
 | `capture_view` (`ws.capture(pane, path, format=None)`) | save PNG/SVG/PDF (`uchrom-web mcp` / `uchrom-web capture --out` refuse overwriting, `..`, and symlinks; `ws.capture` writes to `path` or a temp file directly; WebMCP returns base64) |
 
 Group references: the `group` returned by `select_cells`, `field:<column>=<value>`, or `all`.
 Genome rows: `{"kind": "track", "track": "H3K27ac", "cells": ref}`, `{"kind": "distance", "cells": ref}`,
 `{"kind": "contacts", "source": key, "cells": ref}`, `{"kind": "intervals", "key": "tads"}`.
+
+## Custom panes and researcher input
+
+- Use `vega-lite` for linked charts, `image_compare` for side-by-side, swipe or blend comparisons, and `workbench` for declarative metrics, controls, plots, and candidate rows. Workbench candidate rows can focus a locus or cells and create user pins. Control keys such as `min_delta` are available to the plot as `workbench_min_delta`.
+- Use `sandbox_html` for a micro-app in a network-blocked iframe. `window.uchrom.getState()` reads the host snapshot, `onState(callback)` subscribes to updates, `setState(patch)` merges pane state, and `emit(name, payload)` publishes an event. Use `workbench` or `vega-lite` for vector figure capture.
+- Use `uchrom_push_overlay` / `uchrom_list_overlays` / `uchrom_remove_overlay` / `uchrom_clear_overlays` or `uchrom-web overlays push --json`, `list`, `remove KEY`, and `clear` for ephemeral results. Use `uchrom_get_agui_state` or `uchrom-web state` to read back the workspace.
+- Workbench buttons publish `uchrom.ui.action` via `POST /api/control/ui-events`. Read the events with `uchrom_poll_ui_events`, `uchrom_wait_ui_event`, or `uchrom-web events poll|wait` via `GET /api/control/ui-events`. Pass the last processed event `seq` as `after_seq` or `--after-seq` when continuing.
+- Use `uchrom_request_triage` or `uchrom-web triage --json` with `title` and `items` for candidate decisions. Use `uchrom_request_qc_gate` or `uchrom-web qc-gate --json` with `title` and `controls` for parameter approval. With `wait:false`, use `uchrom_get_interrupt` to read the result or `uchrom_cancel_interrupt` to cancel the request.
 
 ## Multi-tab & readiness checks
 - If 2+ browser tabs are connected, NEVER guess: pass explicit `page` / `--page` or bind once (`uchrom_bind_page` / `uchrom-web bind <page_id>`). If a bound tab closes, rebind or unbind explicitly instead of silently falling back to another tab.
